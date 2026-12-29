@@ -1,63 +1,27 @@
-import { Method, MethodContext } from '../types';
-import { calculateTimeInMilliseconds, getHighResolutionTime } from '../utilities/TimeUtilities';
+import type { MethodDecorator } from '../types.js';
+import { notify } from '../utilities/notify.js';
+import { observe } from '../utilities/observe.js';
+
+const logElapsed = (elapsedMs: number, methodName: string): void =>
+  console.log(`${methodName}: ${elapsedMs.toFixed(2)} ms`);
 
 /**
- * Logs execution time for a method using high-resolution clocks.
+ * Reports how long each call takes, including calls that throw or reject.
  *
- * - Browser: performance.now()
- * - Node: getHighResolutionTime() (bigint)
- * - Fallback: Date.now()
- *
- * Works for sync and async methods. Invokes the optional handler with (ms, methodName).
- *
- * @param handler Optional callback invoked as (elapsedMs, methodName).
- *
- * @example
- * class ExampleService {
- *   @LogExecutionTime((ms, name) => console.debug(`[${name}] ${ms.toFixed(2)}ms`))
- *   compute(n: number): number {
- *     let s = 0; for (let i = 0; i < n; i += 1) s += i; return s;
- *   }
- * }
+ * @param handler Receives the elapsed milliseconds and the method name. Logs to the console by default.
  */
-export function LogExecutionTime(handler?: (elapsedMilliseconds: number, methodName: string) => void) {
-  return function <This, Args extends unknown[], Return>(value: Method<This, Args, Return>, context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
+export function LogExecutionTime(
+  handler: (elapsedMs: number, methodName: string) => void = logElapsed,
+): MethodDecorator {
+  return (method, context) => {
     const methodName = String(context.name);
 
-    return function (this: This, ...args: Args): Return {
-      let startTime: number | bigint;
-      try {
-        startTime = getHighResolutionTime();
-      } catch {
-        return value.apply(this, args);
-      }
-
-      try {
-        const result = value.apply(this, args);
-        const isThenable = result && typeof (result as any).then === 'function';
-        if (isThenable) {
-          return (async () => {
-            try {
-              const resolvedValue = await (result as unknown as Promise<unknown>);
-              const endTime = getHighResolutionTime();
-              handler?.(calculateTimeInMilliseconds(startTime, endTime), methodName);
-              return resolvedValue as Return;
-            } catch (thrownError) {
-              const endTime = getHighResolutionTime();
-              handler?.(calculateTimeInMilliseconds(startTime, endTime), methodName);
-              throw thrownError;
-            }
-          })() as unknown as Return;
-        } else {
-          const endTime = getHighResolutionTime();
-          handler?.(calculateTimeInMilliseconds(startTime, endTime), methodName);
-          return result;
-        }
-      } catch (thrownError) {
-        const endTime = getHighResolutionTime();
-        handler?.(calculateTimeInMilliseconds(startTime, endTime), methodName);
-        throw thrownError;
-      }
+    return function (...args) {
+      const startTime = performance.now();
+      return observe(
+        () => method.apply(this, args),
+        () => notify(handler, performance.now() - startTime, methodName),
+      );
     };
   };
 }

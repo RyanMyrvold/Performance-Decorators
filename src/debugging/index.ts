@@ -1,7 +1,7 @@
-export { LogExecutionTime } from './LogExecutionTime';
-export { LogMemoryUsage } from './LogMemoryUsage';
-export { LogMethodError } from './LogMethodError';
-export { WarnMemoryLeak } from './WarnMemoryLeak';
-export { WarnPerformanceThreshold } from './WarnPerformanceThreshold';
-export { LogNetworkRequests } from './LogNetworkRequests';
-export { LogReturnValue } from './LogReturnValue';
+export { LogExecutionTime } from './LogExecutionTime.js';
+export { LogMemoryUsage } from './LogMemoryUsage.js';
+export { LogMethodError } from './LogMethodError.js';
+export { LogNetworkRequests, type NetworkLogEntry, type NetworkLogHandler } from './LogNetworkRequests.js';
+export { LogReturnValue } from './LogReturnValue.js';
+export { WarnMemoryLeak } from './WarnMemoryLeak.js';
+export { WarnPerformanceThreshold } from './WarnPerformanceThreshold.js';

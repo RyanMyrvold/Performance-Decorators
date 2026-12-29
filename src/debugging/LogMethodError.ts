@@ -1,50 +1,41 @@
-import { Method, MethodContext } from '../types';
+import type { Method, MethodContext, MethodDecorator } from '../types.js';
+import { isThenable } from '../utilities/isThenable.js';
+import { notify } from '../utilities/notify.js';
+
+const logError = (error: Error, methodName: string): void => console.error(`${methodName}:`, error);
+
+const toError = (thrown: unknown): Error =>
+  thrown instanceof Error ? thrown : new Error(`Non-Error exception: ${String(thrown)}`, { cause: thrown });
 
 /**
- * Logs any error thrown/rejected by a method. Optionally rethrows.
+ * Reports anything a method throws or rejects with. Values that are not errors are wrapped in one.
  *
- * @param rethrow Whether to rethrow after logging (default true).
- * @param errorHandler Optional handler (err, methodName). Defaults to console.error.
- *
- * @code
- * class Service {
- *   @LogMethodError(true, (err, name) => console.error(`[${name}]`, err))
- *   risky(): void {
- *     throw new Error("boom");
- *   }
- * }
- * @endcode
+ * @param rethrow When false, a failed call returns `undefined` instead of throwing.
+ * @param handler Receives the error and the method name. Logs to the console by default.
  */
-export function LogMethodError(rethrow: boolean = true, errorHandler?: (error: Error, methodName: string) => void) {
-  const logAndNormalizeError = (thrownValue: unknown, methodName: string): Error => {
-    const normalizedError = thrownValue instanceof Error ? thrownValue : new Error(`Non-Error exception: ${String(thrownValue)}`);
-    try {
-      if (errorHandler) errorHandler(normalizedError, methodName);
-      else console.error(`${methodName}:`, normalizedError);
-    } catch {
-      // ignore handler failures
-    }
-    return normalizedError;
-  };
-
-  return function <This, Args extends unknown[], Return>(value: Method<This, Args, Return>, context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
+export function LogMethodError(
+  rethrow = true,
+  handler: (error: Error, methodName: string) => void = logError,
+): MethodDecorator {
+  return <This extends object, Args extends unknown[], Return>(
+    method: Method<This, Args, Return>,
+    context: MethodContext<This, Args, Return>,
+  ) => {
     const methodName = String(context.name);
+
+    const handleFailure = (thrown: unknown): Return => {
+      const error = toError(thrown);
+      notify(handler, error, methodName);
+      if (rethrow) throw error;
+      return undefined as Return;
+    };
 
     return function (this: This, ...args: Args): Return {
       try {
-        const result = value.apply(this, args);
-        if (result instanceof Promise) {
-          return (result as Promise<unknown>).catch((thrownError) => {
-            const normalizedError = logAndNormalizeError(thrownError, methodName);
-            if (rethrow) throw normalizedError;
-            return undefined as unknown as Return;
-          }) as Return;
-        }
-        return result;
-      } catch (thrownError) {
-        const normalizedError = logAndNormalizeError(thrownError, methodName);
-        if (rethrow) throw normalizedError;
-        return undefined as unknown as Return;
+        const result = method.apply(this, args);
+        return isThenable(result) ? (result.then(undefined, handleFailure) as Return) : result;
+      } catch (thrown) {
+        return handleFailure(thrown);
       }
     };
   };

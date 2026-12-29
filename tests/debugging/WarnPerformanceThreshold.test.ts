@@ -1,64 +1,68 @@
-import { WarnPerformanceThreshold } from '../../src/debugging/WarnPerformanceThreshold';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { WarnPerformanceThreshold } from '../../src/debugging/WarnPerformanceThreshold.js';
+import { argumentsOf } from '../support/argumentsOf.js';
+import { useFakeClock } from '../support/useFakeClock.js';
 
-class TestClass {
-  @WarnPerformanceThreshold(50)
-  fastMethod() {
-    // Fast method, should not trigger the warning
-    return 'fast';
-  }
-
-  @WarnPerformanceThreshold(50)
-  slowMethod() {
-    // Slow method, should trigger the warning
-    const start = Date.now();
-    while (Date.now() - start < 100) {
-      // Simulate slow method
+describe('WarnPerformanceThreshold', () => {
+  it('only reports calls slower than the threshold', (t) => {
+    const advance = useFakeClock(t);
+    const handler = t.mock.fn();
+    class Service {
+      @WarnPerformanceThreshold(50, handler)
+      work(elapsedMs: number) {
+        advance(elapsedMs);
+        return elapsedMs;
+      }
     }
-    return 'slow';
-  }
 
-  @WarnPerformanceThreshold(50, (executionTime, methodName) => {
-    console.log(`Custom Handler: ${methodName} took ${executionTime} ms`);
-  })
-  customHandlerMethod() {
-    const start = Date.now();
-    while (Date.now() - start < 100) {
-      // Simulate slow method
+    const service = new Service();
+    assert.equal(service.work(50), 50);
+    assert.equal(handler.mock.callCount(), 0);
+    assert.equal(service.work(51), 51);
+    assert.deepEqual(argumentsOf(handler), [[51, 'work']]);
+  });
+
+  it('reports slow calls that throw or reject', async (t) => {
+    const advance = useFakeClock(t);
+    const handler = t.mock.fn();
+    class Service {
+      @WarnPerformanceThreshold(50, handler)
+      throws() {
+        advance(60);
+        throw new Error('thrown');
+      }
+
+      @WarnPerformanceThreshold(50, handler)
+      async rejects() {
+        advance(70);
+        throw new Error('rejected');
+      }
     }
-    return 'custom';
-  }
-}
 
-describe('WarnPerformanceThreshold Decorator', () => {
-  let consoleWarnSpy: jest.SpyInstance;
-  let consoleLogSpy: jest.SpyInstance;
-  let testInstance: TestClass;
-
-  beforeEach(() => {
-    consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation();
-    consoleLogSpy = jest.spyOn(console, 'log').mockImplementation();
-    testInstance = new TestClass();
+    assert.throws(() => new Service().throws(), { message: 'thrown' });
+    await assert.rejects(new Service().rejects(), { message: 'rejected' });
+    assert.deepEqual(argumentsOf(handler), [
+      [60, 'throws'],
+      [70, 'rejects'],
+    ]);
   });
 
-  afterEach(() => {
-    jest.clearAllMocks();
+  it('warns on the console by default', (t) => {
+    const advance = useFakeClock(t);
+    const consoleWarn = t.mock.method(console, 'warn', () => {});
+    class Service {
+      @WarnPerformanceThreshold()
+      work() {
+        advance(150);
+      }
+    }
+
+    new Service().work();
+    assert.deepEqual(argumentsOf(consoleWarn), [['work exceeded 100 ms (150.00 ms).']]);
   });
 
-  it('should not log a warning for fastMethod', () => {
-    const result = testInstance.fastMethod();
-    expect(result).toBe('fast');
-    expect(consoleWarnSpy).not.toHaveBeenCalled();
-  });
-
-  it('should log a warning for slowMethod', () => {
-    const result = testInstance.slowMethod();
-    expect(result).toBe('slow');
-    expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('slowMethod exceeded 50 ms'));
-  });
-
-  it('should call custom performance handler', () => {
-    const result = testInstance.customHandlerMethod();
-    expect(result).toBe('custom');
-    expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('customHandlerMethod'));
+  it('rejects an invalid threshold', () => {
+    assert.throws(() => WarnPerformanceThreshold(-1), RangeError);
   });
 });
