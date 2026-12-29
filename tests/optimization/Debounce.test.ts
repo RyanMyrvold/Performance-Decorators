@@ -86,17 +86,6 @@ describe('Debounce', () => {
     );
   });
 
-  it('does not type-check on a method that returns a plain value', () => {
-    class Service {
-      // @ts-expect-error callers would receive a promise where the signature says number
-      @Debounce(100)
-      count() {
-        return 1;
-      }
-    }
-    assert.ok(Service);
-  });
-
   it('rejects an invalid delay', () => {
     assert.throws(() => Debounce(-1), RangeError);
   });

@@ -21,19 +21,20 @@ describe('LazyLoad', () => {
     assert.notEqual(new Config().settings, config.settings);
   });
 
-  it('computes a method once, even when the value is undefined', () => {
+  it('caches an undefined value', () => {
     class Config {
       computations = 0;
 
       @LazyLoad()
-      initialize(): undefined {
+      get missing() {
         this.computations++;
+        return undefined;
       }
     }
 
     const config = new Config();
-    config.initialize();
-    config.initialize();
+    assert.equal(config.missing, undefined);
+    assert.equal(config.missing, undefined);
     assert.equal(config.computations, 1);
   });
 
@@ -42,13 +43,13 @@ describe('LazyLoad', () => {
       computations = 0;
 
       @LazyLoad()
-      async load() {
-        return ++this.computations;
+      get connection() {
+        return Promise.resolve(++this.computations);
       }
     }
 
     const config = new Config();
-    assert.deepEqual(await Promise.all([config.load(), config.load()]), [1, 1]);
+    assert.deepEqual(await Promise.all([config.connection, config.connection]), [1, 1]);
   });
 
   it('computes again after a failure', async () => {
@@ -62,9 +63,8 @@ describe('LazyLoad', () => {
       }
 
       @LazyLoad()
-      async load() {
-        if (++this.attempts === 1) throw new Error('offline');
-        return 'loaded';
+      get connection() {
+        return ++this.attempts === 1 ? Promise.reject(new Error('offline')) : Promise.resolve('connected');
       }
     }
 
@@ -73,8 +73,8 @@ describe('LazyLoad', () => {
     assert.equal(synchronous.value, 'ready');
 
     const asynchronous = new Config();
-    await assert.rejects(asynchronous.load(), { message: 'offline' });
-    assert.equal(await asynchronous.load(), 'loaded');
+    await assert.rejects(asynchronous.connection, { message: 'offline' });
+    assert.equal(await asynchronous.connection, 'connected');
   });
 
   it('does not share values through the prototype chain', () => {

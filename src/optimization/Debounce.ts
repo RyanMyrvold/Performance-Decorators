@@ -1,7 +1,9 @@
-import type { AsyncMethodDecorator, Method } from '../types.js';
-import { assertNonNegative } from '../utilities/assertNonNegative.js';
+import type { AsyncMethodWrapper } from '../types.js';
+import { assertAtLeast } from '../utilities/assertAtLeast.js';
+import { createWrapper } from '../utilities/createWrapper.js';
+import { invokeAsync } from '../utilities/invokeAsync.js';
 
-interface PendingCall<Return> extends PromiseWithResolvers<Return> {
+interface PendingCall extends PromiseWithResolvers<unknown> {
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -9,31 +11,25 @@ interface PendingCall<Return> extends PromiseWithResolvers<Return> {
  * Runs a method only once its calls have paused, using the arguments of the last call.
  * Every call made in the meantime returns the same promise, which settles with that one result.
  *
- * @param delayMs How long the calls must pause for.
+ * @param delayMs How long the calls must pause for. Defaults to 300.
  */
-export function Debounce(delayMs = 300): AsyncMethodDecorator {
-  assertNonNegative('Debounce: delayMs', delayMs);
+export function Debounce(delayMs = 300): AsyncMethodWrapper {
+  assertAtLeast(0, 'Debounce: delayMs', delayMs);
 
-  return <This extends object, Args extends unknown[], Return>(
-    method: Method<This, Args, Return | Promise<Return>>,
-  ) => {
-    const pendingCalls = new WeakMap<This, PendingCall<Return>>();
+  return createWrapper(() => {
+    const pendingCalls = new WeakMap<object, PendingCall>();
 
-    return function (this: This, ...args: Args): Promise<Return> {
-      const pending: PendingCall<Return> = pendingCalls.get(this) ?? Promise.withResolvers<Return>();
-      pendingCalls.set(this, pending);
+    return (invoke, instance) => {
+      const pending: PendingCall = pendingCalls.get(instance) ?? Promise.withResolvers();
+      pendingCalls.set(instance, pending);
 
       clearTimeout(pending.timer);
-      pending.timer = setTimeout(async () => {
-        pendingCalls.delete(this);
-        try {
-          pending.resolve(await method.apply(this, args));
-        } catch (error) {
-          pending.reject(error);
-        }
+      pending.timer = setTimeout(() => {
+        pendingCalls.delete(instance);
+        pending.resolve(invokeAsync(invoke));
       }, delayMs);
 
       return pending.promise;
     };
-  };
+  });
 }

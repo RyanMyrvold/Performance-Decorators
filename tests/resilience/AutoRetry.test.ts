@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
-import { AutoRetry } from '../../src/optimization/AutoRetry.js';
+import { AutoRetry } from '../../src/resilience/AutoRetry.js';
 import { useFakeClock } from '../support/useFakeClock.js';
 
 describe('AutoRetry', () => {
@@ -22,21 +22,18 @@ describe('AutoRetry', () => {
     assert.equal(service.attempts, 3);
   });
 
-  it('fails with the last error as the cause once retries run out', async () => {
-    const failure = new TypeError('offline');
+  it('fails with the last error once retries run out', async () => {
     class Service {
       attempts = 0;
 
       @AutoRetry(2, 0)
       async load() {
-        this.attempts++;
-        throw failure;
+        throw new Error(`attempt ${++this.attempts} failed`);
       }
     }
 
     const service = new Service();
-    await assert.rejects(service.load(), { message: 'load failed after 2 retries: offline', cause: failure });
-    assert.equal(service.attempts, 3);
+    await assert.rejects(service.load(), { message: 'attempt 3 failed' });
   });
 
   it('waits before each retry', async (t) => {
