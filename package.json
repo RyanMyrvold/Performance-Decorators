@@ -47,11 +47,13 @@
   "scripts": {
     "build": "node scripts/build.js",
     "pretest": "node -e \"fs.rmSync('out', { recursive: true, force: true })\" && tsc --project tests",
-    "test": "node --enable-source-maps --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test \"out/tests/**/*.test.js\"",
+    "test": "node --enable-source-maps --test \"out/tests/**/*.test.js\"",
+    "pretest:coverage": "npm run pretest",
+    "test:coverage": "node --enable-source-maps --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test \"out/tests/**/*.test.js\"",
     "test:consumer": "tsc --project tests/consumer && tsc --project tests/consumer --experimentalDecorators",
     "lint": "biome ci .",
     "lint:fix": "biome check --write .",
-    "prepublishOnly": "npm run lint && npm test && npm run build && npm run test:consumer"
+    "prepublishOnly": "npm run lint && npm run test:coverage && npm run build && npm run test:consumer"
   },
   "repository": {
     "type": "git",

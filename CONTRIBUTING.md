@@ -8,7 +8,8 @@ You need Node.js 22 or later.
 
 ```bash
 npm install
-npm test                 # type-check, run the tests and require full coverage
+npm test                 # type-check and run the tests
+npm run test:coverage    # the same, and require full coverage (needs Node.js 24 or later)
 npm run lint             # check style and formatting
 npm run lint:fix         # fix what can be fixed automatically
 npm run build            # compile to dist/
