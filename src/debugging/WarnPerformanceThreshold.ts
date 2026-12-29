@@ -1,53 +1,33 @@
-import { Method, MethodContext } from '../types';
-import { calculateTimeInMilliseconds, getHighResolutionTime } from '../utilities/TimeUtilities';
+import type { MethodDecorator } from '../types.js';
+import { assertNonNegative } from '../utilities/assertNonNegative.js';
+import { notify } from '../utilities/notify.js';
+import { observe } from '../utilities/observe.js';
 
 /**
- * Warns if a method's execution time exceeds `threshold` milliseconds.
- * Uses high-resolution timers where available (Node hrtime bigint / performance.now()).
+ * Warns about calls that take longer than a threshold, including calls that throw or reject.
  *
- * @param thresholdMs      Threshold in ms (default 100)
- * @param performanceHandler Optional callback (elapsedMs, methodName) when threshold exceeded.
- *
- * @code
- * class Work {
- *   @WarnPerformanceThreshold(5, (ms, name) => console.warn(`${name} ${ms.toFixed(2)}ms`))
- *   crunch(): number { let s = 0; for (let i=0;i<1e5;i++) s += i; return s; }
- * }
- * @endcode
+ * @param thresholdMs The longest acceptable duration.
+ * @param handler Receives the elapsed milliseconds and the method name. Logs to the console by default.
  */
-export function WarnPerformanceThreshold(thresholdMs: number = 100, performanceHandler?: (ms: number, methodName: string) => void) {
-  return function <This, Args extends unknown[], Return>(value: Method<This, Args, Return>, context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
+export function WarnPerformanceThreshold(
+  thresholdMs = 100,
+  handler: (elapsedMs: number, methodName: string) => void = (elapsedMs, methodName) =>
+    console.warn(`${methodName} exceeded ${thresholdMs} ms (${elapsedMs.toFixed(2)} ms).`),
+): MethodDecorator {
+  assertNonNegative('WarnPerformanceThreshold: thresholdMs', thresholdMs);
+
+  return (method, context) => {
     const methodName = String(context.name);
 
-    const warnIfThresholdExceeded = (elapsedMs: number) => {
-      if (elapsedMs > thresholdMs) {
-        console.warn(`${methodName} exceeded ${thresholdMs} ms (${elapsedMs.toFixed(2)} ms).`);
-        performanceHandler?.(elapsedMs, methodName);
-      }
-    };
-
-    return function (this: This, ...args: Args): Return {
-      const startTime = getHighResolutionTime();
-      try {
-        const result = value.apply(this, args);
-        const isThenable = result && typeof (result as any).then === 'function';
-        if (isThenable) {
-          return (async () => {
-            const resolvedValue = await (result as unknown as Promise<unknown>);
-            const endTime = getHighResolutionTime();
-            warnIfThresholdExceeded(calculateTimeInMilliseconds(startTime, endTime));
-            return resolvedValue as Return;
-          })() as unknown as Return;
-        } else {
-          const endTime = getHighResolutionTime();
-          warnIfThresholdExceeded(calculateTimeInMilliseconds(startTime, endTime));
-          return result;
-        }
-      } catch (thrownError) {
-        const endTime = getHighResolutionTime();
-        warnIfThresholdExceeded(calculateTimeInMilliseconds(startTime, endTime));
-        throw thrownError;
-      }
+    return function (...args) {
+      const startTime = performance.now();
+      return observe(
+        () => method.apply(this, args),
+        () => {
+          const elapsedMs = performance.now() - startTime;
+          if (elapsedMs > thresholdMs) notify(handler, elapsedMs, methodName);
+        },
+      );
     };
   };
 }

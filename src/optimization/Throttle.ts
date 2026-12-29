@@ -1,64 +1,52 @@
-import { Method, MethodContext } from '../types';
+import type { Method, MethodContext } from '../types.js';
+import { assertNonNegative } from '../utilities/assertNonNegative.js';
+import { perObject } from '../utilities/perObject.js';
+
+interface ThrottleState<Args> {
+  lastRunAt: number;
+  /** The latest call made during the current window, which runs when the window ends. */
+  waiting?: { args: Args } | undefined;
+}
 
 /**
- * Throttles a method: run at most once per `delay` ms.
- * - Leading call executes immediately.
- * - The most recent call during the window is scheduled to run once at the end (trailing).
- * - Return value is ignored (void) to avoid confusion across delayed calls.
+ * Runs a method at most once per window.
+ * The first call runs immediately; of those made during the window, only the last runs, when it ends.
  *
- * @param delay Non-negative throttle window in ms (default: 300)
- *
- * @example
- * class Scroller {
- *   @Throttle(100)
- *   onScroll(e: Event): void {
- *     // handle scroll
- *   }
- * }
+ * @param windowMs The shortest time between two runs.
  */
-export function Throttle(delay: number = 300) {
-  if (delay < 0) throw new Error('Throttle: delay must be non-negative.');
+export function Throttle(windowMs = 300) {
+  assertNonNegative('Throttle: windowMs', windowMs);
 
-  type ThrottleState = { lastRun: number; timer: ReturnType<typeof setTimeout> | null; lastArgs: unknown[] | null };
+  return <This extends object, Args extends unknown[]>(
+    method: Method<This, Args, void>,
+    _context: MethodContext<This, Args, void>,
+  ): Method<This, Args, void> => {
+    const stateOf = perObject((): ThrottleState<Args> => ({ lastRunAt: Number.NEGATIVE_INFINITY }));
 
-  const instanceStates = new WeakMap<object, Map<string | symbol, ThrottleState>>();
-
-  return function <This, Args extends unknown[]>(value: Method<This, Args, void>, context: MethodContext<This, Args, void>): Method<This, Args, void> {
-    const methodKey = context.name;
-
-    return function (this: This, ...args: Args): void {
-      const instance = this as unknown as object;
-      if (!instanceStates.get(instance)) instanceStates.set(instance, new Map());
-      const perInstanceMap = instanceStates.get(instance)!;
-
-      let state = perInstanceMap.get(methodKey);
-      if (!state) {
-        state = { lastRun: 0, timer: null, lastArgs: null };
-        perInstanceMap.set(methodKey, state);
-      }
-
-      const currentTime = Date.now();
-      const timeSinceLastRun = currentTime - state.lastRun;
-
-      if (timeSinceLastRun >= delay) {
-        if (state.timer) {
-          clearTimeout(state.timer);
-          state.timer = null;
-        }
-        state.lastRun = currentTime;
-        value.apply(this, args);
+    return function (...args) {
+      const state = stateOf(this);
+      if (state.waiting) {
+        state.waiting.args = args;
         return;
       }
 
-      state.lastArgs = args;
-      if (state.timer) clearTimeout(state.timer);
-      state.timer = setTimeout(() => {
-        state!.lastRun = Date.now();
-        const argsToExecute = state!.lastArgs ?? [];
-        state!.lastArgs = null;
-        value.apply(this, argsToExecute as Args);
-        state!.timer = null;
-      }, delay - timeSinceLastRun);
+      const run = (runArgs: Args): void => {
+        state.lastRunAt = performance.now();
+        method.apply(this, runArgs);
+      };
+
+      const remainingMs = state.lastRunAt + windowMs - performance.now();
+      if (remainingMs <= 0) {
+        run(args);
+        return;
+      }
+
+      const waiting = { args };
+      state.waiting = waiting;
+      setTimeout(() => {
+        state.waiting = undefined;
+        run(waiting.args);
+      }, remainingMs);
     };
   };
 }

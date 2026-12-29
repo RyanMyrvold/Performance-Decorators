@@ -1,57 +1,28 @@
-import { GetterContext, Method, MethodContext } from '../types';
+import type { Method, MethodContext } from '../types.js';
+import { observe } from '../utilities/observe.js';
 
 /**
- * Lazily computes a value on first access and caches it for subsequent accesses.
- *
- * Supports:
- * - Decorating a **getter**: cache the computed value the first time it’s read.
- * - Decorating a **zero-argument method**: treat it like a property initializer and cache the first result.
- *
- * Notes:
- * - Async results are cached as-is (Promise is stored and returned).
- * - For argument-dependent caching, prefer a memoization decorator keyed by args.
- *
- * @example
- * class ConfigService {
- *   @LazyLoad()
- *   get expensiveConfig(): Record<string, unknown> {
- *     // heavy work
- *     return { ok: true };
- *   }
- *
- *   @LazyLoad()
- *   buildOnce(): Promise<string> {
- *     return new Promise((r) => setTimeout(() => r("ready"), 10));
- *   }
- * }
+ * Computes the value of a getter or zero-argument method once per instance, on first use.
+ * A failure is not cached, so the next use computes the value again.
  */
 export function LazyLoad() {
-  return function <This, Value>(value: (this: This) => Value, context: GetterContext<This, Value> | MethodContext<This, [], Value>): (this: This) => Value {
-    const methodName = String(context.name);
-    const cachedValueSlot = Symbol(`[[lazy:${methodName}]]`);
+  return <This extends object, Value>(
+    compute: Method<This, [], Value>,
+    _context: ClassGetterDecoratorContext<This, NoInfer<Value>> | MethodContext<This, [], Value>,
+  ): Method<This, [], Value> => {
+    const values = new WeakMap<This, Value>();
 
-    if (context.kind === 'getter') {
-      const getterFn = value as (this: This) => Value;
-      return function (this: This): Value {
-        const instance = this as unknown as Record<string | symbol, unknown>;
-        if (!(cachedValueSlot in instance)) {
-          instance[cachedValueSlot] = getterFn.call(this);
-        }
-        return instance[cachedValueSlot] as Value;
-      };
-    }
+    return function () {
+      if (values.has(this)) return values.get(this) as Value;
 
-    if (context.kind === 'method') {
-      const methodFn = value as Method<This, [], Value>;
-      return function (this: This): Value {
-        const instance = this as unknown as Record<string | symbol, unknown>;
-        if (!(cachedValueSlot in instance)) {
-          instance[cachedValueSlot] = methodFn.call(this);
-        }
-        return instance[cachedValueSlot] as Value;
-      };
-    }
-
-    throw new Error(`LazyLoad can only decorate a getter or a zero-argument method: ${methodName}`);
+      const value = observe(
+        () => compute.call(this),
+        (outcome) => {
+          if (outcome.status === 'rejected') values.delete(this);
+        },
+      );
+      values.set(this, value);
+      return value;
+    };
   };
 }

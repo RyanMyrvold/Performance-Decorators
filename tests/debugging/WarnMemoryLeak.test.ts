@@ -1,94 +1,93 @@
-// test/optimizations/WarnMemoryLeak.spec.ts
-import { WarnMemoryLeak } from '../../src/debugging/WarnMemoryLeak';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { setImmediate as nextMacrotask } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { WarnMemoryLeak } from '../../src/debugging/WarnMemoryLeak.js';
+import { argumentsOf } from '../support/argumentsOf.js';
+import { useFakeClock } from '../support/useFakeClock.js';
+import { useFakeHeap } from '../support/useFakeHeap.js';
 
-describe('WarnMemoryLeak (class decorator)', () => {
-  let setIntervalSpy: jest.SpyInstance;
-  let clearIntervalSpy: jest.SpyInstance;
-  let memoryUsageSpy: jest.SpyInstance;
-  let logger: jest.Mock;
+const MB = 1024 * 1024;
 
-  // Drive heapUsed readings via this variable
-  let heapUsed = 100 * 1024 * 1024; // 100 MB
+setFlagsFromString('--expose-gc');
+const collectGarbage: () => void = runInNewContext('gc');
 
-  beforeEach(() => {
-    jest.useFakeTimers(); // use fake timers per test for isolation
-    logger = jest.fn();
+describe('WarnMemoryLeak', () => {
+  it('warns at every check while growth exceeds the threshold', (t) => {
+    const advance = useFakeClock(t);
+    const heap = useFakeHeap(t, 100 * MB);
+    const handler = t.mock.fn();
+    @WarnMemoryLeak(1000, 10, handler)
+    class Cache {}
 
-    // Spy timers
-    setIntervalSpy = jest.spyOn(global, 'setInterval');
-    clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+    const cache = new Cache();
+    heap.used = 110 * MB;
+    advance(1000);
+    assert.equal(handler.mock.callCount(), 0);
 
-    // Stub Node memory API path that the decorator reads
-    memoryUsageSpy = jest.spyOn(process, 'memoryUsage').mockImplementation(() => ({ heapUsed }) as unknown as NodeJS.MemoryUsage);
+    heap.used = 120 * MB;
+    advance(1000);
+    advance(1000);
+    assert.deepEqual(argumentsOf(handler), [
+      ['Cache: heap up 20.00% (120.0 MB).'],
+      ['Cache: heap up 20.00% (120.0 MB).'],
+    ]);
+    assert.ok(cache);
   });
 
-  afterEach(() => {
-    jest.clearAllTimers();
-    jest.useRealTimers();
+  it('preserves the class name, arguments, statics and inheritance', () => {
+    class Base {}
+    @WarnMemoryLeak()
+    class Cache extends Base {
+      static readonly limit = 10;
+      constructor(readonly size: number) {
+        super();
+      }
+    }
+    class NamedCache extends Cache {
+      readonly label = `${this.constructor.name} ${this.size}`;
+    }
 
-    setIntervalSpy.mockRestore();
-    clearIntervalSpy.mockRestore();
-    memoryUsageSpy.mockRestore();
-
-    // Reset heap baseline
-    heapUsed = 100 * 1024 * 1024;
+    const cache = new NamedCache(3);
+    assert.equal(Cache.name, 'Cache');
+    assert.equal(Cache.limit, 10);
+    assert.equal(cache.label, 'NamedCache 3');
+    assert.ok(cache instanceof Cache && cache instanceof Base);
   });
 
-  it('initializes and sets up a periodic check when memory API is available', () => {
-    @WarnMemoryLeak(1000, 10, logger)
-    class TestClass {}
+  it('stops monitoring an instance once it is garbage collected', async (t) => {
+    const advance = useFakeClock(t);
+    const heap = useFakeHeap(t, 100 * MB);
+    const handler = t.mock.fn();
+    @WarnMemoryLeak(1000, 10, handler)
+    class Cache {}
 
-    const instance = new TestClass();
-    // setInterval should be scheduled once
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    const createUnreferencedCache = () => new WeakRef(new Cache());
+    const cacheRef = createUnreferencedCache();
+    await nextMacrotask();
+    collectGarbage();
+    assert.equal(cacheRef.deref(), undefined);
 
-    // Run one tick to ensure the callback is live (no warning yet, since no growth)
-    jest.advanceTimersByTime(1000);
-    expect(logger).not.toHaveBeenCalled();
-
-    // Clean up
-    (instance as any).dispose();
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    heap.used = 200 * MB;
+    advance(1000);
+    assert.equal(handler.mock.callCount(), 0);
   });
 
-  it('logs a warning when memory grows beyond the threshold', () => {
-    @WarnMemoryLeak(100, 10, logger)
-    class TestClass {}
+  it('does not keep the process running', () => {
+    const countActiveTimers = () =>
+      process.getActiveResourcesInfo().filter((resource) => resource === 'Timeout').length;
+    @WarnMemoryLeak()
+    class Cache {}
 
-    const instance = new TestClass();
-
-    // Increase from 100 MB to 120 MB ⇒ +20% (> 10% threshold)
-    heapUsed = 120 * 1024 * 1024;
-    jest.advanceTimersByTime(100);
-
-    // ⚠️ [MemoryLeak] TestClass: usage up 20.00% (120.0 MB).
-    expect(logger).toHaveBeenCalledWith(expect.stringMatching(/^TestClass: usage up 2\d\.\d{2}% \(\d+\.\d MB\)\.$/));
-
-    (instance as any).dispose();
+    const timersBefore = countActiveTimers();
+    const cache = new Cache();
+    assert.equal(countActiveTimers(), timersBefore);
+    assert.ok(cache);
   });
 
-  it('does not log when growth stays under the threshold', () => {
-    @WarnMemoryLeak(100, 10, logger)
-    class TestClass {}
-
-    const instance = new TestClass();
-
-    // Increase from 100 MB to 105 MB ⇒ +5% (<= threshold)
-    heapUsed = 105 * 1024 * 1024;
-    jest.advanceTimersByTime(100);
-
-    expect(logger).not.toHaveBeenCalled();
-
-    (instance as any).dispose();
-  });
-
-  it('dispose() clears the interval', () => {
-    @WarnMemoryLeak(1000, 10, logger)
-    class TestClass {}
-
-    const instance = new TestClass();
-    (instance as any).dispose();
-
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  it('rejects invalid options', () => {
+    assert.throws(() => WarnMemoryLeak(-1), RangeError);
+    assert.throws(() => WarnMemoryLeak(1000, Number.NaN), RangeError);
   });
 });

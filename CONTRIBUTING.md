@@ -1,40 +1,25 @@
-# Contributing to Performance-Decorators
+# Contributing
 
-🌟 **Thank You for Considering to Contribute!** Your involvement is crucial in making Performance-Decorators an excellent tool.
+For anything beyond a small fix, please open an issue first so we can agree on the approach.
 
-## Starting Point
+## Setup
 
-If you've identified a bug or have a feature in mind, please open an issue. It's better to get confirmation or approval before starting to code.
+You need Node.js 22.12 or later.
 
-## Forking and Branching
-
-✅ Fork Performance-Decorators and create a descriptive branch for your work, like `325-add-japanese-translations` for issue #325.
-
-### Setting Up
-
-- Ensure your Node.js version is recent.
-- Install dependencies: `npm install`
-- Verify your setup by running: `npm test`
-
-### Implementing Your Fix or Feature
-
-Now you're set to make your changes. Feel free to reach out for help if needed.
-
-### Pull Request Process
-
-- Sync your master branch with Performance-Decorators's master.
-- Update your feature branch and push it.
-- Create a Pull Request on GitHub.
-
-### Keeping Your Pull Request Updated
-
-If required to "rebase" your PR, it means updating your branch with recent changes. The suggested workflow is:
-
-```
-git pull --rebase upstream master
-git push --force-with-lease 325-add-japanese-translations
+```bash
+npm install
+npm test             # type-check and run the tests
+npm run lint         # check style and formatting
+npm run lint:fix     # fix what can be fixed automatically
+npm run build        # compile to dist/
 ```
 
-### Appreciation for Your Contribution
+## Guidelines
 
-Your contributions are valuable. We encourage following the Code of Conduct in all interactions within the community.
+- Name each file after what it exports, and mirror `src/` in `tests/`.
+- Decorators that only report must never change what the method returns or throws. Use `observe` to follow a
+  call and `notify` to run the user's handler.
+- Cover new behaviour and bug fixes with tests.
+- Branch from `main` and open the pull request against `main`.
+
+Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

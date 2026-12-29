@@ -1,151 +1,108 @@
-import { Method, MethodContext } from '../types';
-import { isBrowserEnvironment, isNodeEnvironment, getHighResolutionTime } from '../utilities';
+import type { MethodDecorator } from '../types.js';
+import { notify } from '../utilities/notify.js';
+import { observe } from '../utilities/observe.js';
 
-/**
- * Network log entry shape.
- */
+/** `start` and `end` are `performance.now()` readings in milliseconds. */
 export interface NetworkLogEntry {
   method: string;
   url: string;
   start: number;
   end: number;
+  /** The HTTP status, or 0 when the request failed without a response. */
   status: number;
+  /** The HTTP status text, or the failure reason when there was no response. */
   statusText: string;
 }
 
-export type NetworkLogger = (entry: NetworkLogEntry) => void;
+export type NetworkLogHandler = (entry: NetworkLogEntry) => void;
 
-const NOOP: NetworkLogger = () => {};
-
-const PATCH_FLAG = Symbol.for('logNetworkRequests.isPatched');
-const REFCOUNT = Symbol.for('logNetworkRequests.refCount');
-const ORIGINAL = Symbol.for('logNetworkRequests.originalFetch');
-
-/**
- * Monotonic-ish millisecond clock across environments.
- */
-const now = (): number => {
-  try {
-    if (isBrowserEnvironment() && typeof performance?.now === 'function') return performance.now();
-    if (isNodeEnvironment()) return Number(getHighResolutionTime()); // bigint→number (for deltas/logging)
-  } catch {
-    /* ignore */
-  }
-  return Date.now();
-};
-
-function extractRequestDetails(input: RequestInfo | URL, init?: RequestInit): { method: string; url: string } {
-  let method = init?.method?.toUpperCase() ?? 'GET';
-  let url = '';
-  if (typeof input === 'string') url = input;
-  else if (input instanceof URL) url = input.toString();
-  else if (typeof Request !== 'undefined' && input instanceof Request) {
-    url = input.url;
-    if (!init?.method && input.method) method = input.method.toUpperCase();
-  } else {
-    try {
-      url = String((input as any)?.url ?? input);
-    } catch {
-      url = '[unreadable]';
-    }
-  }
-  return { method, url };
+interface FetchPatch {
+  /** Handlers in use, each with the number of running calls that need it. */
+  readonly activeHandlers: Map<NetworkLogHandler, number>;
+  readonly restore: () => void;
 }
 
-function createFetchPatch(logger: NetworkLogger): () => void {
-  const globalContext = globalThis as any;
-  if (typeof globalContext.fetch !== 'function') return () => {};
+let currentPatch: FetchPatch | undefined;
 
-  if (typeof globalContext[REFCOUNT] !== 'number') globalContext[REFCOUNT] = 0;
+const logRequest: NetworkLogHandler = ({ method, url, start, end, status, statusText }) =>
+  console.log(`${method} ${url}: ${status} ${statusText} (${(end - start).toFixed(2)} ms)`);
 
-  if (globalContext[PATCH_FLAG]) {
-    globalContext[REFCOUNT] += 1;
-    return () => {
-      globalContext[REFCOUNT] = Math.max(0, globalContext[REFCOUNT] - 1);
-    };
-  }
+function describeRequest(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Pick<NetworkLogEntry, 'method' | 'url'> {
+  const request = input instanceof Request ? input : undefined;
+  return {
+    method: (init?.method ?? request?.method ?? 'GET').toUpperCase(),
+    url: request?.url ?? String(input),
+  };
+}
 
-  const originalFetch: typeof fetch = globalContext.fetch.bind(globalContext);
-  globalContext[ORIGINAL] = originalFetch;
+function describeOutcome(
+  outcome: PromiseSettledResult<unknown>,
+): Pick<NetworkLogEntry, 'status' | 'statusText'> {
+  if (outcome.status === 'rejected') return { status: 0, statusText: String(outcome.reason) };
+  const { status, statusText } = outcome.value as Response;
+  return { status, statusText };
+}
 
-  const patchedFetch: typeof fetch & { [PATCH_FLAG]?: boolean } = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const { method, url } = extractRequestDetails(input, init);
-    const startTime = now();
-    const response = await originalFetch(input as any, init as any);
-    const endTime = now();
-    try {
-      logger({ method, url, start: startTime, end: endTime, status: response.status, statusText: response.statusText });
-    } catch {
-      /* ignore */
-    }
-    return response;
-  }) as any;
+function patchFetch(): FetchPatch {
+  const originalFetch = globalThis.fetch;
+  const activeHandlers: FetchPatch['activeHandlers'] = new Map();
 
-  patchedFetch[PATCH_FLAG] = true;
-  globalContext[PATCH_FLAG] = true;
-  globalContext[REFCOUNT] = 1;
-  globalContext.fetch = patchedFetch;
+  const patchedFetch: typeof fetch = (input, init) => {
+    // Captured now so a request that outlives the decorated call is still logged.
+    const handlers = [...activeHandlers.keys()];
+    const start = performance.now();
+
+    return observe(
+      () => originalFetch(input, init),
+      (outcome) => {
+        const end = performance.now();
+        const entry = { ...describeRequest(input, init), start, end, ...describeOutcome(outcome) };
+        for (const handler of handlers) notify(handler, entry);
+      },
+    );
+  };
+
+  globalThis.fetch = patchedFetch;
+  return {
+    activeHandlers,
+    restore: () => {
+      // If something else has patched fetch since, undoing ours would discard theirs.
+      if (globalThis.fetch === patchedFetch) globalThis.fetch = originalFetch;
+    },
+  };
+}
+
+/** Logs every request until the returned function is called. */
+function startLogging(handler: NetworkLogHandler): () => void {
+  currentPatch ??= patchFetch();
+  const { activeHandlers, restore } = currentPatch;
+  activeHandlers.set(handler, (activeHandlers.get(handler) ?? 0) + 1);
 
   return () => {
-    globalContext[REFCOUNT] = Math.max(0, globalContext[REFCOUNT] - 1);
-    if (globalContext[REFCOUNT] === 0) {
-      globalContext.fetch = globalContext[ORIGINAL];
-      delete globalContext[ORIGINAL];
-      delete globalContext[PATCH_FLAG];
+    const remainingCalls = (activeHandlers.get(handler) ?? 0) - 1;
+    if (remainingCalls > 0) activeHandlers.set(handler, remainingCalls);
+    else activeHandlers.delete(handler);
+
+    if (activeHandlers.size === 0) {
+      restore();
+      currentPatch = undefined;
     }
   };
 }
 
 /**
- * Logs all `fetch` network requests made during the decorated method’s execution.
- * Patch is applied only for the call scope (reference-counted across concurrent calls).
+ * Logs every `fetch` request made while the method runs.
+ * `fetch` is patched globally for that time, so requests from other code running concurrently are logged too.
  *
- * @param logFn Optional logger (default: no-op).
- *
- * @example
- * class ApiService {
- *   @LogNetworkRequests((e) => console.debug(`[${e.method}] ${e.url} ${(e.end - e.start).toFixed(2)}ms ${e.status}`))
- *   async getUser(id: string) {
- *     const res = await fetch(`/api/users/${id}`);
- *     return res.json();
- *   }
- * }
+ * @param handler Receives one entry per request. Logs to the console by default.
  */
-export function LogNetworkRequests(logFn: NetworkLogger = NOOP) {
-  return function <This, Args extends unknown[], Return>(value: Method<This, Args, Return>, _context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
-    const logger: NetworkLogger = (logEntry) => {
-      try {
-        logFn(logEntry);
-      } catch {
-        /* ignore */
-      }
+export function LogNetworkRequests(handler: NetworkLogHandler = logRequest): MethodDecorator {
+  return (method) =>
+    function (...args) {
+      const stopLogging = startLogging(handler);
+      return observe(() => method.apply(this, args), stopLogging);
     };
-
-    return function (this: This, ...args: Args): Return {
-      if (typeof (globalThis as any).fetch !== 'function') {
-        return value.apply(this, args);
-      }
-
-      const unpatchFetch = createFetchPatch(logger);
-      try {
-        const result = value.apply(this, args);
-        if (result instanceof Promise) {
-          return (result as Promise<unknown>)
-            .then((resolvedValue) => {
-              unpatchFetch();
-              return resolvedValue as Return;
-            })
-            .catch((thrownError) => {
-              unpatchFetch();
-              throw thrownError;
-            }) as Return;
-        }
-        unpatchFetch();
-        return result;
-      } catch (thrownError) {
-        unpatchFetch();
-        throw thrownError;
-      }
-    };
-  };
 }

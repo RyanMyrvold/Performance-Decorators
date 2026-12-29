@@ -1,87 +1,87 @@
-// test/debugging/LogMethodError.spec.ts
-import { LogMethodError } from '../../src/debugging/LogMethodError';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { LogMethodError } from '../../src/debugging/LogMethodError.js';
+import { argumentsOf } from '../support/argumentsOf.js';
 
-describe('LogMethodError Decorator', () => {
-  let errorHandler: jest.Mock;
-  let originalConsoleError: typeof console.error;
+describe('LogMethodError', () => {
+  const failure = new Error('failed');
 
-  beforeAll(() => {
-    originalConsoleError = console.error;
-  });
-
-  beforeEach(() => {
-    errorHandler = jest.fn();
-    console.error = jest.fn();
-  });
-
-  afterEach(() => {
-    console.error = originalConsoleError;
-  });
-
-  it('logs and rethrows errors by default', () => {
-    class TestClass {
+  it('logs to the console and rethrows by default', (t) => {
+    const consoleError = t.mock.method(console, 'error', () => {});
+    class Service {
       @LogMethodError()
-      methodWithError() {
-        throw new Error('Test error');
+      work() {
+        throw failure;
       }
     }
-    const testInstance = new TestClass();
 
-    expect(() => testInstance.methodWithError()).toThrow('Test error');
-    expect(console.error).toHaveBeenCalledWith('methodWithError:', expect.any(Error));
+    assert.throws(() => new Service().work(), failure);
+    assert.deepEqual(argumentsOf(consoleError), [['work:', failure]]);
   });
 
-  it('logs and does not rethrow when rethrow=false', () => {
-    class TestClass {
-      @LogMethodError(false)
-      methodWithError() {
-        throw new Error('Test error');
+  it('reports rejections to the handler', async (t) => {
+    const handler = t.mock.fn();
+    class Service {
+      @LogMethodError(true, handler)
+      async work() {
+        throw failure;
       }
     }
-    const testInstance = new TestClass();
 
-    expect(() => testInstance.methodWithError()).not.toThrow();
-    expect(console.error).toHaveBeenCalledWith('methodWithError:', expect.any(Error));
+    await assert.rejects(new Service().work(), failure);
+    assert.deepEqual(argumentsOf(handler), [[failure, 'work']]);
   });
 
-  it('uses custom error handler when provided', () => {
-    class TestClass {
-      @LogMethodError(true, errorHandler)
-      methodWithError() {
-        throw new Error('Test error');
+  it('returns undefined instead of failing when rethrow is false', async (t) => {
+    const handler = t.mock.fn();
+    class Service {
+      @LogMethodError(false, handler)
+      throws() {
+        throw failure;
+      }
+
+      @LogMethodError(false, handler)
+      async rejects() {
+        throw failure;
       }
     }
-    const testInstance = new TestClass();
 
-    expect(() => testInstance.methodWithError()).toThrow('Test error');
-    expect(errorHandler).toHaveBeenCalledWith(expect.any(Error), 'methodWithError');
+    assert.equal(new Service().throws(), undefined);
+    assert.equal(await new Service().rejects(), undefined);
+    assert.equal(handler.mock.callCount(), 2);
   });
 
-  it('handles symbol method names', () => {
-    const methodName = Symbol('methodWithError');
-    class TestClass {
-      @LogMethodError(true, errorHandler)
-      [methodName]() {
-        throw new Error('Test error');
+  it('wraps values that are not errors and keeps the original as the cause', (t) => {
+    const handler = t.mock.fn();
+    class Service {
+      @LogMethodError(true, handler)
+      work() {
+        throw 'plain text';
       }
     }
-    const testInstance = new TestClass();
 
-    expect(() => (testInstance as any)[methodName]()).toThrow('Test error');
-    expect(errorHandler).toHaveBeenCalledWith(expect.any(Error), 'Symbol(methodWithError)');
+    assert.throws(() => new Service().work(), {
+      message: 'Non-Error exception: plain text',
+      cause: 'plain text',
+    });
   });
 
-  it('converts non-Error throws to Error instances', () => {
-    class TestClass {
-      @LogMethodError()
-      methodWithNonError() {
-        // eslint-disable-next-line no-throw-literal
-        throw 'Test non-error';
+  it('stays silent when the method succeeds', async (t) => {
+    const handler = t.mock.fn();
+    class Service {
+      @LogMethodError(true, handler)
+      returns() {
+        return 1;
+      }
+
+      @LogMethodError(true, handler)
+      async resolves() {
+        return 2;
       }
     }
-    const testInstance = new TestClass();
 
-    expect(() => testInstance.methodWithNonError()).toThrow('Non-Error exception: Test non-error');
-    expect(console.error).toHaveBeenCalledWith('methodWithNonError:', expect.any(Error));
+    assert.equal(new Service().returns(), 1);
+    assert.equal(await new Service().resolves(), 2);
+    assert.equal(handler.mock.callCount(), 0);
   });
 });

@@ -1,68 +1,31 @@
-import { Method, MethodContext } from '../types';
-import { getMemoryUsage } from '../utilities/MemoryUtilities';
+import type { MethodDecorator } from '../types.js';
+import { notify } from '../utilities/notify.js';
+import { observe } from '../utilities/observe.js';
+import { readHeapUsed } from '../utilities/readHeapUsed.js';
+
+const logDelta = (deltaBytes: number, methodName: string): void =>
+  console.log(`${methodName}: Δ ${deltaBytes} bytes`);
 
 /**
- * Logs memory delta (bytes) before/after a method call.
- * Works with sync and async methods; never throws from logging path.
+ * Reports how much the heap grew or shrank during each call.
+ * Does nothing where the runtime does not expose heap usage.
  *
- * @param memoryHandler Optional callback (deltaBytes, methodName).
- *
- * @code
- * class Repo {
- *   @LogMemoryUsage((delta, name) => console.debug(`[${name}] Δ${delta}B`))
- *   compute(): Uint8Array {
- *     return new Uint8Array(1024 * 256);
- *   }
- * }
- * @endcode
+ * @param handler Receives the change in bytes and the method name. Logs to the console by default.
  */
-export function LogMemoryUsage(memoryHandler?: (deltaBytes: number, methodName: string) => void) {
-  return function <This, Args extends unknown[], Return>(value: Method<This, Args, Return>, context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
+export function LogMemoryUsage(
+  handler: (deltaBytes: number, methodName: string) => void = logDelta,
+): MethodDecorator {
+  return (method, context) => {
     const methodName = String(context.name);
 
-    const safeReadMemoryUsage = (): number | undefined => {
-      try {
-        return getMemoryUsage();
-      } catch {
-        return undefined;
-      }
-    };
+    return function (...args) {
+      const heapBefore = readHeapUsed();
+      if (heapBefore === undefined) return method.apply(this, args);
 
-    const recordMemoryDelta = (initialMemory?: number) => {
-      try {
-        const finalMemory = safeReadMemoryUsage();
-        if (initialMemory === undefined || finalMemory === undefined) return;
-        const memoryDelta = finalMemory - initialMemory;
-        console.log(`${methodName}: Δ ${memoryDelta} bytes`);
-        memoryHandler?.(memoryDelta, methodName);
-      } catch {
-        // swallow
-      }
-    };
-
-    return function (this: This, ...args: Args): Return {
-      const initialMemory = safeReadMemoryUsage();
-
-      try {
-        const result = value.apply(this, args);
-        const isThenable = result && typeof (result as any).then === 'function';
-        if (isThenable) {
-          return (result as unknown as Promise<unknown>)
-            .then((resolvedValue) => {
-              recordMemoryDelta(initialMemory);
-              return resolvedValue as Return;
-            })
-            .catch((thrownError) => {
-              recordMemoryDelta(initialMemory);
-              throw thrownError;
-            }) as Return;
-        }
-        recordMemoryDelta(initialMemory);
-        return result;
-      } catch (thrownError) {
-        recordMemoryDelta(initialMemory);
-        throw thrownError;
-      }
+      return observe(
+        () => method.apply(this, args),
+        () => notify(handler, (readHeapUsed() ?? heapBefore) - heapBefore, methodName),
+      );
     };
   };
 }

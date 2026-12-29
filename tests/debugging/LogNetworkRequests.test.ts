@@ -1,206 +1,184 @@
-// tests/LogNetworkRequests.test.ts
-import { LogNetworkRequests, NetworkLogEntry } from '../../src/debugging/LogNetworkRequests';
+import assert from 'node:assert/strict';
+import { describe, it, type TestContext } from 'node:test';
+import { LogNetworkRequests, type NetworkLogEntry } from '../../src/debugging/LogNetworkRequests.js';
+import { argumentsOf } from '../support/argumentsOf.js';
+import { useFakeClock } from '../support/useFakeClock.js';
 
-describe('LogNetworkRequests Decorator', () => {
-  let originalFetch: typeof fetch;
+const URL_A = 'https://example.com/a';
+const URL_B = 'https://example.com/b';
 
-  beforeEach(() => {
-    originalFetch = globalThis.fetch;
-    jest.restoreAllMocks();
+const useFakeFetch = (t: TestContext, respond = async () => new Response(null, { statusText: 'OK' })) =>
+  t.mock.method(globalThis, 'fetch', respond);
+
+const createHandler = (t: TestContext) => t.mock.fn((_entry: NetworkLogEntry) => {});
+
+const requestsSeenBy = (handler: ReturnType<typeof createHandler>) =>
+  handler.mock.calls.map(({ arguments: [entry] }) => `${entry.method} ${entry.url}`);
+
+describe('LogNetworkRequests', () => {
+  it('logs each request with its timing in milliseconds', async (t) => {
+    const advance = useFakeClock(t);
+    const fetchMock = useFakeFetch(t, async () => {
+      advance(30);
+      return new Response(null, { status: 404, statusText: 'Not Found' });
+    });
+    const handler = createHandler(t);
+    class Api {
+      @LogNetworkRequests(handler)
+      async load() {
+        return (await fetch(URL_A, { method: 'post' })).status;
+      }
+    }
+
+    assert.equal(await new Api().load(), 404);
+    assert.deepEqual(argumentsOf(fetchMock), [[URL_A, { method: 'post' }]]);
+    assert.deepEqual(argumentsOf(handler), [
+      [{ method: 'POST', url: URL_A, start: 0, end: 30, status: 404, statusText: 'Not Found' }],
+    ]);
   });
 
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    jest.restoreAllMocks();
+  it('describes string, URL and Request inputs', async (t) => {
+    useFakeFetch(t);
+    const handler = createHandler(t);
+    class Api {
+      @LogNetworkRequests(handler)
+      async load() {
+        await fetch(URL_A);
+        await fetch(new URL(URL_A));
+        await fetch(new Request(URL_A, { method: 'PUT' }));
+        await fetch(new Request(URL_A, { method: 'PUT' }), { method: 'DELETE' });
+      }
+    }
+
+    await new Api().load();
+    assert.deepEqual(requestsSeenBy(handler), [
+      `GET ${URL_A}`,
+      `GET ${URL_A}`,
+      `PUT ${URL_A}`,
+      `DELETE ${URL_A}`,
+    ]);
   });
 
-  it('logs network requests using a provided log function (GET default)', async () => {
-    const logFn = jest.fn();
+  it('logs requests that fail without a response', async (t) => {
+    useFakeFetch(t, () => Promise.reject(new TypeError('fetch failed')));
+    const handler = createHandler(t);
+    class Api {
+      @LogNetworkRequests(handler)
+      async load() {
+        await fetch(URL_A);
+      }
+    }
 
-    const mockFetch = jest.fn().mockResolvedValue({
-      status: 200,
-      statusText: 'OK',
-    } as Response);
-    globalThis.fetch = mockFetch;
+    await assert.rejects(new Api().load(), { message: 'fetch failed' });
+    const [entry] = handler.mock.calls[0]?.arguments ?? [];
+    assert.equal(entry?.status, 0);
+    assert.equal(entry?.statusText, 'TypeError: fetch failed');
+  });
 
-    class TestService {
-      @LogNetworkRequests(logFn)
-      async fetchData(url: string): Promise<void> {
+  it('restores the original fetch whether the method succeeds or fails', async (t) => {
+    const fetchMock = useFakeFetch(t);
+    class Api {
+      @LogNetworkRequests(createHandler(t))
+      async load() {
+        assert.notEqual(globalThis.fetch, fetchMock);
+      }
+
+      @LogNetworkRequests(createHandler(t))
+      fail() {
+        throw new Error('failed');
+      }
+    }
+
+    await new Api().load();
+    assert.equal(globalThis.fetch, fetchMock);
+    assert.throws(() => new Api().fail());
+    assert.equal(globalThis.fetch, fetchMock);
+  });
+
+  it('serves every handler while calls overlap', async (t) => {
+    const fetchMock = useFakeFetch(t);
+    const outerHandler = createHandler(t);
+    const innerHandler = createHandler(t);
+    class Api {
+      @LogNetworkRequests(outerHandler)
+      async outer() {
+        await fetch(URL_A);
+        await this.inner();
+      }
+
+      @LogNetworkRequests(innerHandler)
+      async inner() {
+        await fetch(URL_B);
+      }
+    }
+
+    await new Api().outer();
+    assert.deepEqual(requestsSeenBy(outerHandler), [`GET ${URL_A}`, `GET ${URL_B}`]);
+    assert.deepEqual(requestsSeenBy(innerHandler), [`GET ${URL_B}`]);
+    assert.equal(globalThis.fetch, fetchMock);
+  });
+
+  it('logs a request once when calls sharing a handler overlap', async (t) => {
+    useFakeFetch(t);
+    const handler = createHandler(t);
+    class Api {
+      @LogNetworkRequests(handler)
+      async load(url: string) {
         await fetch(url);
       }
     }
 
-    const svc = new TestService();
-    await svc.fetchData('https://example.com');
-
-    expect(mockFetch).toHaveBeenCalledWith('https://example.com', undefined);
-
-    expect(logFn).toHaveBeenCalledWith(
-      expect.objectContaining<NetworkLogEntry>({
-        method: 'GET',
-        url: 'https://example.com',
-        status: 200,
-        statusText: 'OK',
-        start: expect.any(Number),
-        end: expect.any(Number),
-      }),
-    );
+    const api = new Api();
+    await Promise.all([api.load(URL_A), api.load(URL_B)]);
+    assert.deepEqual(requestsSeenBy(handler), [`GET ${URL_A}`, `GET ${URL_B}`]);
   });
 
-  it('uses the provided logging function and respects method in init', async () => {
-    const logFn = jest.fn();
-
-    const mockFetch = jest.fn().mockResolvedValue({
-      status: 404,
-      statusText: 'Not Found',
-    } as Response);
-    globalThis.fetch = mockFetch;
-
-    class TestService {
-      @LogNetworkRequests(logFn)
-      async fetchData(url: string): Promise<void> {
-        await fetch(url, { method: 'POST' });
+  it('logs a request that outlives the method that started it', async (t) => {
+    useFakeFetch(t);
+    const handler = createHandler(t);
+    let request: Promise<Response> | undefined;
+    class Api {
+      @LogNetworkRequests(handler)
+      start() {
+        request = fetch(URL_A);
       }
     }
 
-    const svc = new TestService();
-    await svc.fetchData('https://example.com');
-
-    expect(mockFetch).toHaveBeenCalledWith('https://example.com', { method: 'POST' });
-
-    expect(logFn).toHaveBeenCalledWith(
-      expect.objectContaining<NetworkLogEntry>({
-        method: 'POST',
-        url: 'https://example.com',
-        status: 404,
-        statusText: 'Not Found',
-        start: expect.any(Number),
-        end: expect.any(Number),
-      }),
-    );
+    new Api().start();
+    assert.equal(handler.mock.callCount(), 0);
+    await request;
+    assert.deepEqual(requestsSeenBy(handler), [`GET ${URL_A}`]);
   });
 
-  it('proceeds without wrapping if fetch is not available', async () => {
-    delete (globalThis as any).fetch;
+  it('keeps a patch that other code applied during the call', async (t) => {
+    useFakeFetch(t);
+    const otherPatch: typeof fetch = async () => new Response();
+    class Api {
+      @LogNetworkRequests(createHandler(t))
+      async load() {
+        globalThis.fetch = otherPatch;
+      }
+    }
 
-    class TestService {
+    await new Api().load();
+    assert.equal(globalThis.fetch, otherPatch);
+  });
+
+  it('logs to the console by default', async (t) => {
+    const advance = useFakeClock(t);
+    useFakeFetch(t, async () => {
+      advance(12.5);
+      return new Response(null, { statusText: 'OK' });
+    });
+    const consoleLog = t.mock.method(console, 'log', () => {});
+    class Api {
       @LogNetworkRequests()
-      async fetchData(_url: string): Promise<string> {
-        return 'fetch not available';
+      async load() {
+        await fetch(URL_A);
       }
     }
 
-    const svc = new TestService();
-    const result = await svc.fetchData('https://example.com');
-
-    expect(result).toBe('fetch not available');
-  });
-
-  it('does not wrap when a previous patch is indicated (symbol flag)', async () => {
-    const logFn = jest.fn();
-
-    // Create a mock fetch and simulate a globally “already patched” flag
-    const mockFetch = jest.fn().mockResolvedValue({
-      status: 200,
-      statusText: 'OK',
-    } as Response);
-    globalThis.fetch = mockFetch;
-
-    // Simulate the decorator’s global patch state:
-    const PATCH_FLAG = Symbol.for('logNetworkRequests.isPatched');
-    const REFCOUNT = Symbol.for('logNetworkRequests.refCount');
-    (globalThis as any)[PATCH_FLAG] = true;
-    (globalThis as any)[REFCOUNT] = 1;
-
-    class TestService {
-      @LogNetworkRequests(logFn)
-      async fetchData(url: string): Promise<void> {
-        await fetch(url);
-      }
-    }
-
-    const svc = new TestService();
-    await svc.fetchData('https://example.com');
-
-    expect(mockFetch).toHaveBeenCalledWith('https://example.com');
-    // Because we didn't actually install the wrapper (we faked "already patched"),
-    // no logging occurs from the decorator’s wrapper.
-    expect(logFn).not.toHaveBeenCalled();
-
-    // Clean up the simulated global flags
-    delete (globalThis as any)[PATCH_FLAG];
-    delete (globalThis as any)[REFCOUNT];
-  });
-
-  it('works in a browser-like timing scenario (performance.now)', async () => {
-    const logFn = jest.fn();
-
-    // Mock performance.now to be deterministic
-    const nowSpy = jest.spyOn(performance, 'now').mockReturnValue(123.456);
-
-    const mockFetch = jest.fn().mockResolvedValue({
-      status: 200,
-      statusText: 'OK',
-    } as Response);
-    globalThis.fetch = mockFetch;
-
-    class TestService {
-      @LogNetworkRequests(logFn)
-      async fetchData(url: string): Promise<void> {
-        await fetch(url);
-      }
-    }
-
-    const svc = new TestService();
-    await svc.fetchData('https://example.com');
-
-    expect(logFn).toHaveBeenCalledWith(
-      expect.objectContaining<NetworkLogEntry>({
-        method: 'GET',
-        url: 'https://example.com',
-        status: 200,
-        statusText: 'OK',
-        start: expect.any(Number),
-        end: expect.any(Number),
-      }),
-    );
-
-    nowSpy.mockRestore();
-  });
-
-  it('does not interfere with the method’s return value', async () => {
-    const mockResponse = {
-      json: jest.fn().mockResolvedValue({ data: 'test' }),
-      status: 200,
-      statusText: 'OK',
-      headers: new Headers(),
-      ok: true,
-      redirected: false,
-      type: 'basic',
-      url: '',
-      clone: jest.fn(),
-      bodyUsed: false,
-      arrayBuffer: jest.fn(),
-      blob: jest.fn(),
-      formData: jest.fn(),
-      text: jest.fn(),
-    } as unknown as Response;
-
-    const mockFetch = jest.fn().mockResolvedValue(mockResponse);
-    globalThis.fetch = mockFetch;
-
-    class TestService {
-      @LogNetworkRequests()
-      async fetchData(url: string): Promise<any> {
-        const response = await fetch(url);
-        return response.json();
-      }
-    }
-
-    const svc = new TestService();
-    const result = await svc.fetchData('https://example.com');
-
-    expect(result).toEqual({ data: 'test' });
-    expect(mockFetch).toHaveBeenCalledWith('https://example.com', undefined);
+    await new Api().load();
+    assert.deepEqual(argumentsOf(consoleLog), [[`GET ${URL_A}: 200 OK (12.50 ms)`]]);
   });
 });

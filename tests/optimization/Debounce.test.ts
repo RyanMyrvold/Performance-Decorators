@@ -1,116 +1,103 @@
-// tests/optimization/Debounce.test.ts
-import { Debounce } from '../../src/optimization/Debounce';
+import assert from 'node:assert/strict';
+import { describe, it, type TestContext } from 'node:test';
+import { Debounce } from '../../src/optimization/Debounce.js';
+import { useFakeClock } from '../support/useFakeClock.js';
 
-describe('Debounce Decorator', () => {
-  beforeEach(() => {
-    // Modern timers are fine; avoid setImmediate/nextTick in helpers.
-    jest.useFakeTimers();
-  });
-
-  afterEach(() => {
-    jest.clearAllTimers();
-    jest.useRealTimers();
-    jest.restoreAllMocks();
-  });
-
-  const flushAllTimers = async () => {
-    const anyJest = jest as unknown as {
-      runAllTimersAsync?: () => Promise<void>;
-      advanceTimersByTimeAsync?: (ms: number) => Promise<void>;
-    };
-    if (anyJest.runAllTimersAsync) {
-      await anyJest.runAllTimersAsync();
-    } else {
-      jest.runAllTimers();
+const createSearch = (t: TestContext, delayMs?: number) => {
+  const run = t.mock.fn((term: string) => `results for ${term}`);
+  class Search {
+    @Debounce(delayMs)
+    async search(term: string) {
+      return run(term);
     }
-  };
+  }
+  return { Search, run };
+};
 
-  it('should debounce method calls', async () => {
-    const debouncedFunction = jest.fn();
+describe('Debounce', () => {
+  it('runs once, with the latest arguments, after calls pause', async (t) => {
+    const advance = useFakeClock(t);
+    const { Search, run } = createSearch(t, 100);
+    const search = new Search();
 
-    class TestClass {
-      @Debounce(300)
-      debounceMethod() {
-        debouncedFunction();
+    search.search('a');
+    advance(99);
+    const result = search.search('ab');
+    advance(99);
+    assert.equal(run.mock.callCount(), 0);
+
+    advance(1);
+    assert.equal(await result, 'results for ab');
+    assert.equal(run.mock.callCount(), 1);
+  });
+
+  it('settles every coalesced call with the same result', async (t) => {
+    const advance = useFakeClock(t);
+    const { Search } = createSearch(t);
+    const search = new Search();
+
+    const results = Promise.all([search.search('a'), search.search('ab'), search.search('abc')]);
+    advance(300);
+    assert.deepEqual(await results, ['results for abc', 'results for abc', 'results for abc']);
+  });
+
+  it('runs again after the previous call has run', async (t) => {
+    const advance = useFakeClock(t);
+    const { Search, run } = createSearch(t, 100);
+    const search = new Search();
+
+    const first = search.search('a');
+    advance(100);
+    const second = search.search('b');
+    advance(100);
+    assert.deepEqual(await Promise.all([first, second]), ['results for a', 'results for b']);
+    assert.equal(run.mock.callCount(), 2);
+  });
+
+  it('debounces each instance separately', async (t) => {
+    const advance = useFakeClock(t);
+    const { Search } = createSearch(t, 100);
+
+    const results = Promise.all([new Search().search('a'), new Search().search('b')]);
+    advance(100);
+    assert.deepEqual(await results, ['results for a', 'results for b']);
+  });
+
+  it('rejects when the method throws or rejects', async (t) => {
+    const advance = useFakeClock(t);
+    class Service {
+      @Debounce(100)
+      throws(): void {
+        throw new Error('thrown');
+      }
+
+      @Debounce(100)
+      async rejects() {
+        throw new Error('rejected');
       }
     }
 
-    const instance = new TestClass();
-    instance.debounceMethod();
-    instance.debounceMethod(); // coalesced into one execution
-
-    // Advance timers enough and flush all pending timers/microtasks that Jest tracks
-    jest.advanceTimersByTime(301);
-    await flushAllTimers();
-
-    expect(debouncedFunction).toHaveBeenCalledTimes(1);
+    const service = new Service();
+    const outcomes = Promise.allSettled([service.throws(), service.rejects()]);
+    advance(100);
+    assert.deepEqual(
+      (await outcomes).map((outcome) => outcome.status === 'rejected' && outcome.reason.message),
+      ['thrown', 'rejected'],
+    );
   });
 
-  it('should debounce method calls with custom delay', async () => {
-    const debouncedFunction = jest.fn();
-
-    class TestClass {
-      @Debounce(500)
-      debounceMethod() {
-        debouncedFunction();
+  it('does not type-check on a method that returns a plain value', () => {
+    class Service {
+      // @ts-expect-error callers would receive a promise where the signature says number
+      @Debounce(100)
+      count() {
+        return 1;
       }
     }
-
-    const instance = new TestClass();
-    instance.debounceMethod();
-    instance.debounceMethod();
-
-    jest.advanceTimersByTime(501);
-    await flushAllTimers();
-
-    expect(debouncedFunction).toHaveBeenCalledTimes(1);
+    assert.ok(Service);
   });
 
-  it('should debounce method calls with default delay (300ms)', async () => {
-    const debouncedFunction = jest.fn();
-
-    class TestClass {
-      @Debounce()
-      debounceMethod() {
-        debouncedFunction();
-      }
-    }
-
-    const instance = new TestClass();
-    instance.debounceMethod();
-    instance.debounceMethod();
-
-    jest.advanceTimersByTime(301);
-    await flushAllTimers();
-
-    expect(debouncedFunction).toHaveBeenCalledTimes(1);
-  });
-
-  it('should debounce method calls with zero delay (coalesce same tick)', async () => {
-    const debouncedFunction = jest.fn();
-
-    class TestClass {
-      @Debounce(0)
-      debounceMethod() {
-        debouncedFunction();
-      }
-    }
-
-    const instance = new TestClass();
-    instance.debounceMethod();
-    instance.debounceMethod();
-
-    // For 0ms, timers still queue; run all pending timers
-    await flushAllTimers();
-    expect(debouncedFunction).toHaveBeenCalledTimes(1);
-  });
-
-  it('should throw an error for negative delay', () => {
-    expect(() => {
-      class InvalidTestClass {
-        @Debounce(-100)
-        invalidMethod() {}
-      }
-    }).toThrow('Debounce: delay must be non-negative.');
+  it('rejects an invalid delay', () => {
+    assert.throws(() => Debounce(-1), RangeError);
   });
 });

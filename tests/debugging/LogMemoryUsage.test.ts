@@ -1,106 +1,72 @@
-// test/debugging/LogMemoryUsage.spec.ts
-import { LogMemoryUsage } from '../../src/debugging/LogMemoryUsage';
-import { getMemoryUsage } from '../../src/utilities/MemoryUtilities';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { LogMemoryUsage } from '../../src/debugging/LogMemoryUsage.js';
+import { argumentsOf } from '../support/argumentsOf.js';
+import { useFakeHeap } from '../support/useFakeHeap.js';
 
-jest.mock('../../src/utilities/MemoryUtilities', () => ({
-  getMemoryUsage: jest.fn(),
-}));
-
-describe('LogMemoryUsage Decorator', () => {
-  let memoryHandler: jest.Mock;
-  let originalConsoleLog: typeof console.log;
-
-  beforeAll(() => {
-    originalConsoleLog = console.log;
-  });
-
-  beforeEach(() => {
-    memoryHandler = jest.fn();
-    console.log = jest.fn();
-    (getMemoryUsage as jest.Mock).mockReset();
-  });
-
-  afterEach(() => {
-    console.log = originalConsoleLog;
-  });
-
-  it('logs memory delta when supported', () => {
-    (getMemoryUsage as jest.Mock).mockReturnValueOnce(100).mockReturnValueOnce(150);
-
-    class TestClass {
-      @LogMemoryUsage(memoryHandler)
-      testMethod() {
-        return 'result';
+describe('LogMemoryUsage', () => {
+  it('reports heap growth and shrinkage', (t) => {
+    const heap = useFakeHeap(t, 1000);
+    const handler = t.mock.fn();
+    class Service {
+      @LogMemoryUsage(handler)
+      allocate(bytes: number) {
+        heap.used += bytes;
+        return heap.used;
       }
     }
 
-    const instance = new TestClass();
-    const result = instance.testMethod();
-
-    expect(result).toBe('result');
-    expect(memoryHandler).toHaveBeenCalledWith(50, 'testMethod');
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('testMethod: Δ'));
+    const service = new Service();
+    assert.equal(service.allocate(500), 1500);
+    assert.equal(service.allocate(-300), 1200);
+    assert.deepEqual(argumentsOf(handler), [
+      [500, 'allocate'],
+      [-300, 'allocate'],
+    ]);
   });
 
-  it('does not call handler when measurement unsupported', () => {
-    (getMemoryUsage as jest.Mock).mockReturnValueOnce(undefined);
-
-    class TestClass {
-      @LogMemoryUsage(memoryHandler)
-      testMethod() {
-        return 'result';
+  it('measures asynchronous calls until they settle', async (t) => {
+    const heap = useFakeHeap(t, 1000);
+    const handler = t.mock.fn();
+    class Service {
+      @LogMemoryUsage(handler)
+      async allocate() {
+        await Promise.resolve();
+        heap.used += 500;
+        throw new Error('out of memory');
       }
     }
 
-    const instance = new TestClass();
-    const result = instance.testMethod();
-
-    expect(result).toBe('result');
-    expect(memoryHandler).not.toHaveBeenCalled();
-    // No error is logged in the new implementation
-    expect(console.log).not.toHaveBeenCalled();
+    await assert.rejects(new Service().allocate(), { message: 'out of memory' });
+    assert.deepEqual(argumentsOf(handler), [[500, 'allocate']]);
   });
 
-  it('handles symbol names', () => {
-    (getMemoryUsage as jest.Mock).mockReturnValueOnce(200).mockReturnValueOnce(300);
-
-    const sym = Symbol('testMethod');
-
-    class TestClass {
-      @LogMemoryUsage(memoryHandler)
-      [sym]() {
-        return 'result';
+  it('logs to the console by default, including symbol names', (t) => {
+    const heap = useFakeHeap(t, 1000);
+    const consoleLog = t.mock.method(console, 'log', () => {});
+    const allocate = Symbol('allocate');
+    class Service {
+      @LogMemoryUsage()
+      [allocate]() {
+        heap.used += 64;
       }
     }
 
-    const instance = new TestClass();
-    const result = (instance as any)[sym]();
-
-    expect(result).toBe('result');
-    expect(memoryHandler).toHaveBeenCalledWith(100, 'Symbol(testMethod)');
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Symbol(testMethod): Δ'));
+    new Service()[allocate]();
+    assert.deepEqual(argumentsOf(consoleLog), [['Symbol(allocate): Δ 64 bytes']]);
   });
 
-  it('swallows post-call measurement errors', () => {
-    (getMemoryUsage as jest.Mock)
-      .mockReturnValueOnce(100) // before
-      .mockImplementationOnce(() => {
-        throw new Error('boom');
-      }); // after
-
-    class TestClass {
-      @LogMemoryUsage(memoryHandler)
-      testMethod() {
-        return 'result';
+  it('only runs the method when heap usage is unavailable', (t) => {
+    t.mock.method(process, 'memoryUsage', () => ({ heapUsed: undefined }));
+    const handler = t.mock.fn();
+    class Service {
+      @LogMemoryUsage(handler)
+      work() {
+        return 'done';
       }
     }
 
-    const instance = new TestClass();
-    const result = instance.testMethod();
-
-    expect(result).toBe('result');
-    expect(memoryHandler).not.toHaveBeenCalled();
-    // No console error in new implementation
-    expect(console.log).not.toHaveBeenCalled();
+    assert.equal(new Service().work(), 'done');
+    assert.equal(handler.mock.callCount(), 0);
   });
 });

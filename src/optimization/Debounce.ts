@@ -1,86 +1,39 @@
-import { Method, MethodContext } from '../types';
+import type { AsyncMethodDecorator, Method } from '../types.js';
+import { assertNonNegative } from '../utilities/assertNonNegative.js';
+
+interface PendingCall<Return> extends PromiseWithResolvers<Return> {
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 /**
- * Debounces a method so that only the latest call within `delay` ms runs.
- * The wrapped method returns a Promise that resolves/rejects with the
- * original method’s result/error after the debounce delay.
+ * Runs a method only once its calls have paused, using the arguments of the last call.
+ * Every call made in the meantime returns the same promise, which settles with that one result.
  *
- * Notes:
- * - Calls coalesce: only the last invocation in the window executes.
- * - If the original method is synchronous, its result is wrapped in a Promise.
- * - Rejections are propagated.
- *
- * @param delay Non-negative debounce delay in ms (default: 300)
- *
- * @example
- * class SearchBox {
- *   query = "";
- *
- *   @Debounce(250)
- *   async fetch(): Promise<string> {
- *     const res = await fetch(`/api?q=${encodeURIComponent(this.query)}`);
- *     return res.text();
- *   }
- * }
+ * @param delayMs How long the calls must pause for.
  */
-export function Debounce(delay: number = 300) {
-  if (delay < 0) throw new Error('Debounce: delay must be non-negative.');
+export function Debounce(delayMs = 300): AsyncMethodDecorator {
+  assertNonNegative('Debounce: delayMs', delayMs);
 
-  type DebounceBucket = {
-    timer: ReturnType<typeof setTimeout> | null;
-    lastArgs: unknown[] | null;
-    deferred: { resolve: (value: unknown) => void; reject: (error: unknown) => void } | null;
-  };
+  return <This extends object, Args extends unknown[], Return>(
+    method: Method<This, Args, Return | Promise<Return>>,
+  ) => {
+    const pendingCalls = new WeakMap<This, PendingCall<Return>>();
 
-  const instanceBuckets = new WeakMap<object, Map<string | symbol, DebounceBucket>>();
+    return function (this: This, ...args: Args): Promise<Return> {
+      const pending: PendingCall<Return> = pendingCalls.get(this) ?? Promise.withResolvers<Return>();
+      pendingCalls.set(this, pending);
 
-  return function <This, Args extends unknown[], Return>(value: Method<This, Args, Return>, context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
-    const methodKey = context.name;
-
-    return function (this: This, ...args: Args): Return {
-      const instance = this as unknown as object;
-      if (!instanceBuckets.get(instance)) instanceBuckets.set(instance, new Map());
-      const perInstanceMap = instanceBuckets.get(instance)!;
-
-      let bucket = perInstanceMap.get(methodKey);
-      if (!bucket) {
-        bucket = { timer: null, lastArgs: null, deferred: null };
-        perInstanceMap.set(methodKey, bucket);
-      }
-
-      if (bucket.timer) {
-        clearTimeout(bucket.timer);
-        bucket.timer = null;
-      }
-
-      bucket.lastArgs = args;
-
-      let resolveDeferred!: (value: unknown) => void;
-      let rejectDeferred!: (error: unknown) => void;
-      const deferredPromise = new Promise((res, rej) => ((resolveDeferred = res), (rejectDeferred = rej)));
-      bucket.deferred = { resolve: resolveDeferred, reject: rejectDeferred };
-
-      bucket.timer = setTimeout(() => {
-        bucket!.timer = null;
-        const finalArgs = (bucket!.lastArgs ?? []) as Args;
+      clearTimeout(pending.timer);
+      pending.timer = setTimeout(async () => {
+        pendingCalls.delete(this);
         try {
-          const result = value.apply(this, finalArgs);
-          const isThenable = result && typeof (result as any).then === 'function';
-          if (isThenable) {
-            (result as unknown as Promise<unknown>).then(bucket!.deferred!.resolve, bucket!.deferred!.reject);
-          } else {
-            bucket!.deferred!.resolve(result as unknown);
-          }
+          pending.resolve(await method.apply(this, args));
         } catch (error) {
-          console.error(`${String(methodKey)} threw:`, error);
-          bucket!.deferred!.reject(error);
-        } finally {
-          bucket!.lastArgs = null;
-          bucket!.deferred = null;
+          pending.reject(error);
         }
-      }, delay);
+      }, delayMs);
 
-      return deferredPromise as unknown as Return;
+      return pending.promise;
     };
   };
 }

@@ -1,3 +1,2 @@
-export * from './optimization';
-export * from './debugging';
-export * from './utilities';
+export * from './debugging/index.js';
+export * from './optimization/index.js';
