@@ -1,31 +1,23 @@
 ---
+
 name: Bug report
-about: Create a report to help us improve
+about: Report something that does not work as documented
 title: ''
 labels: bug
 assignees: ''
-
 ---
 
-## Bug Report Template 🐞
+**What happened**
 
-**Title**
+**What you expected**
 
-Please provide a clear and concise title for your bug report. The title should accurately describe the problem that you are experiencing.
+**Minimal reproduction**
 
-**Description**
+```ts
+```
 
-Please provide a detailed description of the bug that you are experiencing. Be sure to include the following information:
+**Versions**
 
-* **Steps to reproduce:** What steps did you take to reproduce the bug?
-* **Expected behavior:** What was the expected behavior?
-* **Actual behavior:** What was the actual behavior?
-* **Error messages:** What error messages, if any, did you receive?
-* **Screenshots/videos:** If possible, please provide screenshots or videos of the bug.
-* **Version information:** Please provide the following version information:
-    * OS:
-    * Browser:
-    * Version of Performance-Decorators:
-* **Additional information:** Please provide any additional information that you think may be helpful.
-
-**Thank you for taking the time to report this bug!** We appreciate your help in making TyDy better.
+- performance-decorators:
+- TypeScript:
+- Node.js or browser:
