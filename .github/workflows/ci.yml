@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   test:
+    name: Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -25,5 +26,27 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      - name: Load every entry point of the built package
-        run: node -e "for (const entry of ['', '/debugging', '/optimization']) require('performance-decorators' + entry)"
+      - name: Load every entry point
+        run: |
+          for entry in "" /debugging /optimization /resilience; do
+            node --input-type=module --eval "await import('performance-decorators$entry')"
+            node --input-type=commonjs --eval "require('performance-decorators$entry')"
+          done
+
+  consumer:
+    name: TypeScript ${{ matrix.typescript }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript: ["5.0", "5.9", latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save typescript@${{ matrix.typescript }}
+      - run: npm run test:consumer

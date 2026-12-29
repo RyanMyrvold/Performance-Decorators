@@ -6,7 +6,7 @@
     "types": ["node"],
 
     "rootDir": "src",
-    "outDir": "dist",
+    "outDir": "dist/esm",
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,

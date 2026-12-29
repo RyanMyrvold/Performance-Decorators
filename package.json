@@ -4,26 +4,54 @@
   "description": "TypeScript decorators for monitoring and optimizing method performance in Node.js and the browser",
   "type": "module",
   "sideEffects": false,
+  "main": "./dist/cjs/index.js",
   "exports": {
-    ".": "./dist/index.js",
-    "./debugging": "./dist/debugging/index.js",
-    "./optimization": "./dist/optimization/index.js"
+    ".": {
+      "import": "./dist/esm/index.js",
+      "default": "./dist/cjs/index.js"
+    },
+    "./debugging": {
+      "import": "./dist/esm/debugging/index.js",
+      "default": "./dist/cjs/debugging/index.js"
+    },
+    "./optimization": {
+      "import": "./dist/esm/optimization/index.js",
+      "default": "./dist/cjs/optimization/index.js"
+    },
+    "./resilience": {
+      "import": "./dist/esm/resilience/index.js",
+      "default": "./dist/cjs/resilience/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "debugging": [
+        "./dist/cjs/debugging/index.d.ts"
+      ],
+      "optimization": [
+        "./dist/cjs/optimization/index.d.ts"
+      ],
+      "resilience": [
+        "./dist/cjs/resilience/index.d.ts"
+      ]
+    }
   },
   "files": [
     "dist",
     "src"
   ],
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22"
   },
   "scripts": {
-    "prebuild": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc",
+    "build": "node scripts/build.js",
     "pretest": "node -e \"fs.rmSync('out', { recursive: true, force: true })\" && tsc --project tests",
-    "test": "node --enable-source-maps --test \"out/tests/**/*.test.js\"",
+    "test": "node --enable-source-maps --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test \"out/tests/**/*.test.js\"",
+    "test:consumer": "tsc --project tests/consumer && tsc --project tests/consumer --experimentalDecorators",
     "lint": "biome ci .",
     "lint:fix": "biome check --write .",
-    "prepublishOnly": "npm run lint && npm test && npm run build"
+    "prepublishOnly": "npm run lint && npm test && npm run build && npm run test:consumer"
   },
   "repository": {
     "type": "git",
@@ -31,16 +59,17 @@
   },
   "keywords": [
     "typescript",
+    "decorators",
+    "performance",
     "monitoring",
     "debugging",
-    "performance",
-    "decorators",
     "optimization",
     "memoize",
     "debounce",
     "throttle",
-    "lazy-loading",
-    "performance-analysis"
+    "retry",
+    "timeout",
+    "concurrency"
   ],
   "author": "Ryan Myrvold",
   "license": "MIT",
