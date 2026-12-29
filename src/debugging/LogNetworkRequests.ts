@@ -1,4 +1,5 @@
-import type { MethodDecorator } from '../types.js';
+import type { MethodWrapper } from '../types.js';
+import { createWrapper } from '../utilities/createWrapper.js';
 import { notify } from '../utilities/notify.js';
 import { observe } from '../utilities/observe.js';
 
@@ -17,8 +18,8 @@ export interface NetworkLogEntry {
 export type NetworkLogHandler = (entry: NetworkLogEntry) => void;
 
 interface FetchPatch {
-  /** Handlers in use, each with the number of running calls that need it. */
-  readonly activeHandlers: Map<NetworkLogHandler, number>;
+  /** One entry per running call, so a handler stays in use until its last call ends. */
+  readonly activeCalls: Set<{ readonly handler: NetworkLogHandler }>;
   readonly restore: () => void;
 }
 
@@ -48,11 +49,11 @@ function describeOutcome(
 
 function patchFetch(): FetchPatch {
   const originalFetch = globalThis.fetch;
-  const activeHandlers: FetchPatch['activeHandlers'] = new Map();
+  const activeCalls: FetchPatch['activeCalls'] = new Set();
 
   const patchedFetch: typeof fetch = (input, init) => {
     // Captured now so a request that outlives the decorated call is still logged.
-    const handlers = [...activeHandlers.keys()];
+    const handlers = new Set(Array.from(activeCalls, ({ handler }) => handler));
     const start = performance.now();
 
     return observe(
@@ -67,7 +68,7 @@ function patchFetch(): FetchPatch {
 
   globalThis.fetch = patchedFetch;
   return {
-    activeHandlers,
+    activeCalls,
     restore: () => {
       // If something else has patched fetch since, undoing ours would discard theirs.
       if (globalThis.fetch === patchedFetch) globalThis.fetch = originalFetch;
@@ -78,15 +79,13 @@ function patchFetch(): FetchPatch {
 /** Logs every request until the returned function is called. */
 function startLogging(handler: NetworkLogHandler): () => void {
   currentPatch ??= patchFetch();
-  const { activeHandlers, restore } = currentPatch;
-  activeHandlers.set(handler, (activeHandlers.get(handler) ?? 0) + 1);
+  const { activeCalls, restore } = currentPatch;
+  const call = { handler };
+  activeCalls.add(call);
 
   return () => {
-    const remainingCalls = (activeHandlers.get(handler) ?? 0) - 1;
-    if (remainingCalls > 0) activeHandlers.set(handler, remainingCalls);
-    else activeHandlers.delete(handler);
-
-    if (activeHandlers.size === 0) {
+    activeCalls.delete(call);
+    if (activeCalls.size === 0) {
       restore();
       currentPatch = undefined;
     }
@@ -97,12 +96,8 @@ function startLogging(handler: NetworkLogHandler): () => void {
  * Logs every `fetch` request made while the method runs.
  * `fetch` is patched globally for that time, so requests from other code running concurrently are logged too.
  *
- * @param handler Receives one entry per request. Logs to the console by default.
+ * @param handler Receives one entry per request. Defaults to logging to the console.
  */
-export function LogNetworkRequests(handler: NetworkLogHandler = logRequest): MethodDecorator {
-  return (method) =>
-    function (...args) {
-      const stopLogging = startLogging(handler);
-      return observe(() => method.apply(this, args), stopLogging);
-    };
+export function LogNetworkRequests(handler: NetworkLogHandler = logRequest): MethodWrapper {
+  return createWrapper(() => (invoke) => observe(invoke, startLogging(handler)));
 }

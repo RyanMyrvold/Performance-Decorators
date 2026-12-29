@@ -6,15 +6,18 @@ it('exports exactly the public decorators', () => {
   assert.deepEqual(Object.keys(api).sort(), [
     'AutoRetry',
     'Debounce',
+    'Dedupe',
+    'Fallback',
     'LazyLoad',
+    'LimitConcurrency',
     'LogExecutionTime',
-    'LogMemoryUsage',
     'LogMethodError',
     'LogNetworkRequests',
     'LogReturnValue',
+    'MeasurePerformance',
     'Memoize',
     'Throttle',
-    'WarnMemoryLeak',
+    'Timeout',
     'WarnPerformanceThreshold',
   ]);
 });

@@ -1,13 +1,13 @@
-import { isThenable } from './isThenable.js';
+import { isPromise } from './isPromise.js';
 
 /**
  * Reports how a sync or async call ended, then passes its outcome through unchanged.
  * `onSettled` must not throw.
  */
-export function observe<Return>(
-  invoke: () => Return,
+export function observe<Result>(
+  invoke: () => Result,
   onSettled: (outcome: PromiseSettledResult<unknown>) => void,
-): Return {
+): Result {
   const fulfil = <Value>(value: Value): Value => {
     onSettled({ status: 'fulfilled', value });
     return value;
@@ -17,11 +17,11 @@ export function observe<Return>(
     throw reason;
   };
 
-  let result: Return;
+  let result: Result;
   try {
     result = invoke();
   } catch (error) {
     return reject(error);
   }
-  return isThenable(result) ? (result.then(fulfil, reject) as Return) : fulfil(result);
+  return isPromise(result) ? (result.then(fulfil, reject) as Result) : fulfil(result);
 }

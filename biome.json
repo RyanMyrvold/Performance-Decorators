@@ -33,7 +33,7 @@
   },
   "overrides": [
     {
-      "includes": ["**/index.ts", "src/types.ts", "tests/**"],
+      "includes": ["**/index.ts", "src/types.ts", "scripts/**", "tests/**"],
       "linter": {
         "rules": {
           "style": {
@@ -43,6 +43,17 @@
                 "filenameCases": ["camelCase", "PascalCase"]
               }
             }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/types.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConfusingVoidType": "off",
+            "noExplicitAny": "off"
           }
         }
       }

@@ -1,52 +1,52 @@
-import type { Method, MethodContext } from '../types.js';
-import { assertNonNegative } from '../utilities/assertNonNegative.js';
+import type { AsyncMethodWrapper } from '../types.js';
+import { assertAtLeast } from '../utilities/assertAtLeast.js';
+import { createWrapper } from '../utilities/createWrapper.js';
+import { invokeAsync } from '../utilities/invokeAsync.js';
 import { perObject } from '../utilities/perObject.js';
 
-interface ThrottleState<Args> {
+interface NextRun extends PromiseWithResolvers<unknown> {
+  invoke: () => unknown;
+}
+
+interface ThrottleState {
   lastRunAt: number;
-  /** The latest call made during the current window, which runs when the window ends. */
-  waiting?: { args: Args } | undefined;
+  nextRun?: NextRun | undefined;
 }
 
 /**
- * Runs a method at most once per window.
- * The first call runs immediately; of those made during the window, only the last runs, when it ends.
+ * Runs a method at most once per window. The first call runs immediately.
+ * Calls made during the window share one run when it ends, using the arguments of the last call.
  *
- * @param windowMs The shortest time between two runs.
+ * @param windowMs The shortest time between two runs. Defaults to 300.
  */
-export function Throttle(windowMs = 300) {
-  assertNonNegative('Throttle: windowMs', windowMs);
+export function Throttle(windowMs = 300): AsyncMethodWrapper {
+  assertAtLeast(0, 'Throttle: windowMs', windowMs);
 
-  return <This extends object, Args extends unknown[]>(
-    method: Method<This, Args, void>,
-    _context: MethodContext<This, Args, void>,
-  ): Method<This, Args, void> => {
-    const stateOf = perObject((): ThrottleState<Args> => ({ lastRunAt: Number.NEGATIVE_INFINITY }));
+  return createWrapper(() => {
+    const stateOf = perObject((): ThrottleState => ({ lastRunAt: Number.NEGATIVE_INFINITY }));
 
-    return function (...args) {
-      const state = stateOf(this);
-      if (state.waiting) {
-        state.waiting.args = args;
-        return;
+    const run = (state: ThrottleState, invoke: () => unknown): Promise<unknown> => {
+      state.lastRunAt = performance.now();
+      return invokeAsync(invoke);
+    };
+
+    return (invoke, instance) => {
+      const state = stateOf(instance);
+      if (state.nextRun) {
+        state.nextRun.invoke = invoke;
+        return state.nextRun.promise;
       }
-
-      const run = (runArgs: Args): void => {
-        state.lastRunAt = performance.now();
-        method.apply(this, runArgs);
-      };
 
       const remainingMs = state.lastRunAt + windowMs - performance.now();
-      if (remainingMs <= 0) {
-        run(args);
-        return;
-      }
+      if (remainingMs <= 0) return run(state, invoke);
 
-      const waiting = { args };
-      state.waiting = waiting;
+      const nextRun: NextRun = { invoke, ...Promise.withResolvers<unknown>() };
+      state.nextRun = nextRun;
       setTimeout(() => {
-        state.waiting = undefined;
-        run(waiting.args);
+        state.nextRun = undefined;
+        nextRun.resolve(run(state, nextRun.invoke));
       }, remainingMs);
+      return nextRun.promise;
     };
-  };
+  });
 }

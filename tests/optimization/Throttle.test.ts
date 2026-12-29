@@ -69,28 +69,39 @@ describe('Throttle', () => {
     assert.deepEqual(argumentsOf(run), [[1], [2]]);
   });
 
-  it('keeps working after a delayed run throws', (t) => {
+  it('gives every call the result of the run it led to', async (t) => {
     const advance = useFakeClock(t);
-    const run = t.mock.fn();
     class Service {
       @Throttle(200)
-      work(shouldFail: boolean) {
-        run();
-        if (shouldFail) throw new Error('failed');
+      async save(version: number) {
+        return `saved ${version}`;
       }
     }
 
     const service = new Service();
-    service.work(false);
-    service.work(true);
-    assert.throws(() => advance(200), { message: 'failed' });
-
-    // Unlike a real timer, a mocked one stays queued after its callback throws.
-    t.mock.timers.reset();
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const results = Promise.all([service.save(1), service.save(2), service.save(3)]);
     advance(200);
-    service.work(false);
-    assert.equal(run.mock.callCount(), 3);
+    assert.deepEqual(await results, ['saved 1', 'saved 3', 'saved 3']);
+  });
+
+  it('keeps working after a run fails', async (t) => {
+    const advance = useFakeClock(t);
+    class Service {
+      @Throttle(200)
+      async save(isValid: boolean) {
+        if (!isValid) throw new Error('invalid');
+        return 'saved';
+      }
+    }
+
+    const service = new Service();
+    await assert.rejects(service.save(false), { message: 'invalid' });
+    const delayed = service.save(false);
+    advance(200);
+    await assert.rejects(delayed, { message: 'invalid' });
+
+    advance(200);
+    assert.equal(await service.save(true), 'saved');
   });
 
   it('rejects an invalid window', () => {
