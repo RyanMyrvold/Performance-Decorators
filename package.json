@@ -1,6 +1,6 @@
 {
   "name": "performance-decorators",
-  "version": "3.0.4",
+  "version": "4.0.0",
   "description": "TypeScript decorators for monitoring and optimizing method performance in Node.js and the browser",
   "type": "module",
   "sideEffects": false,
