@@ -1,151 +1,114 @@
-import { Memoize } from '../../src/optimization/Memoize';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { Memoize } from '../../src/optimization/Memoize.js';
 
-describe('Memoize Decorator', () => {
-  class TestClassA {
-    callCount = 0;
+describe('Memoize', () => {
+  it('computes each distinct set of arguments once', () => {
+    class Calculator {
+      computations = 0;
 
-    @Memoize()
-    computeExpensiveResult(a: number, b: number): number {
-      this.callCount++;
-      return a + b;
-    }
-  }
-
-  let instance: TestClassA;
-
-  beforeEach(() => {
-    instance = new TestClassA();
-  });
-
-  test('should cache the result for repeated arguments', () => {
-    const firstResult = instance.computeExpensiveResult(3, 4);
-    const secondResult = instance.computeExpensiveResult(3, 4);
-
-    expect(firstResult).toBe(7);
-    expect(secondResult).toBe(7);
-    expect(instance.callCount).toBe(1);
-  });
-
-  test('should compute the result again for different arguments', () => {
-    const resultA = instance.computeExpensiveResult(3, 4);
-    const resultB = instance.computeExpensiveResult(5, 6);
-
-    expect(resultA).toBe(7);
-    expect(resultB).toBe(11);
-    expect(instance.callCount).toBe(2);
-  });
-
-  test('should not share cache across instances', () => {
-    const instanceA = new TestClassA();
-    const instanceB = new TestClassA();
-
-    const resultA = instanceA.computeExpensiveResult(3, 4);
-    const resultB = instanceB.computeExpensiveResult(3, 4);
-
-    expect(resultA).toBe(7);
-    expect(resultB).toBe(7);
-    expect(instanceA.callCount).toBe(1);
-    expect(instanceB.callCount).toBe(1);
-  });
-
-  it('should memoize method calls', () => {
-    const memoizedFunction = jest.fn();
-
-    class TestClassB {
       @Memoize()
-      memoizeMethod(): void {
-        memoizedFunction();
-      }
-    }
-
-    const obj = new TestClassB();
-    obj.memoizeMethod();
-    obj.memoizeMethod();
-    obj.memoizeMethod();
-
-    expect(memoizedFunction).toHaveBeenCalledTimes(1);
-  });
-
-  it('should memoize method calls with arguments', () => {
-    const memoizedFunction = jest.fn();
-
-    class TestClassC {
-      @Memoize()
-      memoizeMethod(a: number, b: number): number {
-        memoizedFunction(a, b);
+      add(a: number, b: number) {
+        this.computations++;
         return a + b;
       }
     }
 
-    const obj = new TestClassC();
-    obj.memoizeMethod(3, 4);
-    obj.memoizeMethod(3, 4);
-    obj.memoizeMethod(3, 4);
-
-    expect(memoizedFunction).toHaveBeenCalledTimes(1);
+    const calculator = new Calculator();
+    assert.equal(calculator.add(3, 4), 7);
+    assert.equal(calculator.add(5, 6), 11);
+    assert.equal(calculator.add(3, 4), 7);
+    assert.equal(calculator.computations, 2);
   });
 
-  it('should memoize different argument pairs separately', () => {
-    const memoizedFunction = jest.fn();
+  it('caches undefined results', () => {
+    class Service {
+      computations = 0;
 
-    class TestClassD {
       @Memoize()
-      memoizeMethod(a: number, b: number): number {
-        memoizedFunction(a, b);
-        return a + b;
+      initialize() {
+        this.computations++;
       }
     }
 
-    const obj = new TestClassD();
-    obj.memoizeMethod(3, 4);
-    obj.memoizeMethod(5, 6);
-    obj.memoizeMethod(7, 8);
-
-    expect(memoizedFunction).toHaveBeenCalledTimes(3);
+    const service = new Service();
+    service.initialize();
+    service.initialize();
+    assert.equal(service.computations, 1);
   });
 
-  it('should reuse cache after interleaving calls', () => {
-    const memoizedFunction = jest.fn();
+  it('keeps instances and methods separate, even when they share a decorator', () => {
+    const memoize = Memoize();
+    class Service {
+      constructor(readonly name: string) {}
 
-    class TestClassE {
-      @Memoize()
-      memoizeMethod(a: number, b: number): number {
-        memoizedFunction(a, b);
-        return a + b;
+      @memoize
+      greet() {
+        return `hello ${this.name}`;
+      }
+
+      @memoize
+      dismiss() {
+        return `goodbye ${this.name}`;
       }
     }
 
-    const obj = new TestClassE();
-    obj.memoizeMethod(3, 4); // compute
-    obj.memoizeMethod(5, 6); // compute
-    obj.memoizeMethod(3, 4); // cached
-
-    expect(memoizedFunction).toHaveBeenCalledTimes(2);
+    const ada = new Service('Ada');
+    assert.equal(ada.greet(), 'hello Ada');
+    assert.equal(ada.dismiss(), 'goodbye Ada');
+    assert.equal(new Service('Grace').greet(), 'hello Grace');
   });
 
-  it('should cache multiple distinct keys and hit on repeats', () => {
-    const memoizedFunction = jest.fn();
-
-    class TestClassF {
+  it('never returns the result of different arguments', () => {
+    class Service {
       @Memoize()
-      memoizeMethod(a: number, b: number): number {
-        memoizedFunction(a, b);
-        return a + b;
+      describe(value: unknown) {
+        return value instanceof Map ? `map of ${value.size}` : String(value);
       }
     }
 
-    const obj = new TestClassF();
-    obj.memoizeMethod(3, 4); // compute
-    obj.memoizeMethod(5, 6); // compute
-    obj.memoizeMethod(7, 8); // compute
-    obj.memoizeMethod(3, 4); // cached
-    obj.memoizeMethod(5, 6); // cached
-    obj.memoizeMethod(7, 8); // cached
-    obj.memoizeMethod(3, 4); // cached again
+    const service = new Service();
+    assert.equal(service.describe(null), 'null');
+    assert.equal(service.describe(undefined), 'undefined');
+    assert.equal(service.describe(Number.NaN), 'NaN');
+    assert.equal(service.describe(new Map()), 'map of 0');
+    assert.equal(service.describe(new Map([[1, 1]])), 'map of 1');
+  });
 
-    // Optional: debug calls
-    // memoizedFunction.mock.calls.forEach((call, idx) => console.log(`[Test] Call ${idx + 1}:`, call));
+  it('uses a custom key', () => {
+    class Service {
+      computations = 0;
 
-    expect(memoizedFunction).toHaveBeenCalledTimes(3);
+      @Memoize((user: { id: number }) => user.id)
+      load(user: { id: number }) {
+        return `${user.id} loaded ${++this.computations}`;
+      }
+    }
+
+    const service = new Service();
+    assert.equal(service.load({ id: 1 }), '1 loaded 1');
+    assert.equal(service.load({ id: 1 }), '1 loaded 1');
+    assert.equal(service.load({ id: 2 }), '2 loaded 2');
+  });
+
+  it('shares a pending promise but does not cache failures', async () => {
+    class Service {
+      attempts = 0;
+
+      @Memoize()
+      async load() {
+        if (++this.attempts === 1) throw new Error('offline');
+        return 'loaded';
+      }
+    }
+
+    const service = new Service();
+    const outcomes = await Promise.allSettled([service.load(), service.load()]);
+    assert.deepEqual(
+      outcomes.map((outcome) => outcome.status),
+      ['rejected', 'rejected'],
+    );
+    assert.equal(service.attempts, 1);
+    assert.equal(await service.load(), 'loaded');
   });
 });

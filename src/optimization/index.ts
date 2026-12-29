@@ -1,5 +1,5 @@
-export { AutoRetry } from './AutoRetry';
-export { Debounce } from './Debounce';
-export { LazyLoad } from './LazyLoad';
-export { Memoize } from './Memoize';
-export { Throttle } from './Throttle';
+export { AutoRetry } from './AutoRetry.js';
+export { Debounce } from './Debounce.js';
+export { LazyLoad } from './LazyLoad.js';
+export { Memoize } from './Memoize.js';
+export { Throttle } from './Throttle.js';

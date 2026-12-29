@@ -1,48 +1,36 @@
-import { Method, MethodContext } from '../types';
+import type { Method, MethodContext } from '../types.js';
+import { observe } from '../utilities/observe.js';
+import { perObject } from '../utilities/perObject.js';
+import { serialize } from '../utilities/serialize.js';
 
 /**
- * Memoizes method results per-instance using a configurable cache key.
- * Works for sync and async methods; Promises are cached as-is.
+ * Caches a method's results per instance and arguments. Failures are not cached.
  *
- * @param cacheKeyFactory Custom key builder from args (default JSON.stringify).
+ * By default, arguments that are plain data are compared by value and all others by reference.
  *
- * @example
- * class Fib {
- *   @Memoize()
- *   fib(n: number): number {
- *     return n <= 1 ? n : this.fib(n - 1) + this.fib(n - 2);
- *   }
- * }
+ * @param createKey Derives the cache key from the arguments. Keys are compared like `Map` keys.
  */
-export function Memoize<Args extends unknown[]>(cacheKeyFactory?: (...args: Args) => string) {
-  const instanceCaches = new WeakMap<object, Map<string | symbol, Map<string, unknown>>>();
+export function Memoize<Args extends unknown[]>(
+  createKey: (...args: Args) => unknown = (...args) => serialize(args),
+) {
+  return <This extends object, Return>(
+    method: Method<This, Args, Return>,
+    _context: MethodContext<This, Args, Return>,
+  ): Method<This, Args, Return> => {
+    const cacheOf = perObject(() => new Map<unknown, Return>());
 
-  const generateCacheKey = (...args: Args): string => {
-    if (cacheKeyFactory) return cacheKeyFactory(...args);
-    try {
-      return JSON.stringify(args);
-    } catch {
-      return args.map((arg) => `${typeof arg}:${String(arg)}`).join('|');
-    }
-  };
+    return function (...args) {
+      const cache = cacheOf(this);
+      const key = createKey(...args);
+      if (cache.has(key)) return cache.get(key) as Return;
 
-  return function <This extends object, Return>(value: Method<This, Args, Return>, context: MethodContext<This, Args, Return>): Method<This, Args, Return> {
-    const methodKey = context.name;
-
-    return function (this: This, ...args: Args): Return {
-      const instance = this as unknown as object;
-
-      if (!instanceCaches.get(instance)) instanceCaches.set(instance, new Map());
-      const perInstanceMethodMap = instanceCaches.get(instance)!;
-
-      if (!perInstanceMethodMap.get(methodKey)) perInstanceMethodMap.set(methodKey, new Map());
-      const methodCache = perInstanceMethodMap.get(methodKey)!;
-
-      const cacheKey = generateCacheKey(...args);
-      if (methodCache.has(cacheKey)) return methodCache.get(cacheKey) as Return;
-
-      const result = value.apply(this, args);
-      methodCache.set(cacheKey, result as unknown);
+      const result = observe(
+        () => method.apply(this, args),
+        (outcome) => {
+          if (outcome.status === 'rejected') cache.delete(key);
+        },
+      );
+      cache.set(key, result);
       return result;
     };
   };

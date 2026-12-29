@@ -1,56 +1,99 @@
-import { Throttle } from '../../src/optimization/Throttle';
+import assert from 'node:assert/strict';
+import { describe, it, type TestContext } from 'node:test';
+import { Throttle } from '../../src/optimization/Throttle.js';
+import { argumentsOf } from '../support/argumentsOf.js';
+import { useFakeClock } from '../support/useFakeClock.js';
 
-class TestClass {
-  callCount = 0;
-
-  @Throttle(200)
-  throttledMethod(): void {
-    this.callCount++;
+const createScroller = (t: TestContext) => {
+  const run = t.mock.fn((_position: number) => {});
+  class Scroller {
+    @Throttle(200)
+    scroll(position: number) {
+      run(position);
+    }
   }
-}
+  return { Scroller, run };
+};
 
-describe('Throttle Decorator', () => {
-  let testInstance: TestClass;
+describe('Throttle', () => {
+  it('runs the first call immediately and the last one when the window ends', (t) => {
+    const advance = useFakeClock(t);
+    const { Scroller, run } = createScroller(t);
+    const scroller = new Scroller();
 
-  beforeEach(() => {
-    testInstance = new TestClass();
-    jest.useFakeTimers();
+    scroller.scroll(1);
+    assert.deepEqual(argumentsOf(run), [[1]]);
+
+    scroller.scroll(2);
+    advance(150);
+    scroller.scroll(3);
+    advance(49);
+    assert.deepEqual(argumentsOf(run), [[1]]);
+
+    advance(1);
+    assert.deepEqual(argumentsOf(run), [[1], [3]]);
   });
 
-  afterEach(() => {
-    jest.useRealTimers();
+  it('starts a new window after a delayed run', (t) => {
+    const advance = useFakeClock(t);
+    const { Scroller, run } = createScroller(t);
+    const scroller = new Scroller();
+
+    scroller.scroll(1);
+    scroller.scroll(2);
+    advance(200);
+    scroller.scroll(3);
+    assert.deepEqual(argumentsOf(run), [[1], [2]]);
+
+    advance(200);
+    assert.deepEqual(argumentsOf(run), [[1], [2], [3]]);
   });
 
-  it('should throttle method calls (leading + trailing)', () => {
-    // Leading call executes
-    testInstance.throttledMethod();
-    expect(testInstance.callCount).toBe(1);
+  it('runs immediately again once a window passes without calls', (t) => {
+    const advance = useFakeClock(t);
+    const { Scroller, run } = createScroller(t);
+    const scroller = new Scroller();
 
-    // Within window: coalesced, scheduled for trailing
-    testInstance.throttledMethod();
-    expect(testInstance.callCount).toBe(1);
-
-    // End of window triggers trailing execution
-    jest.advanceTimersByTime(200);
-    expect(testInstance.callCount).toBe(2);
-
-    // New window
-    testInstance.throttledMethod();
-    expect(testInstance.callCount).toBe(2); // scheduled trailing
-    jest.advanceTimersByTime(200);
-    expect(testInstance.callCount).toBe(3);
+    scroller.scroll(1);
+    advance(200);
+    scroller.scroll(2);
+    assert.deepEqual(argumentsOf(run), [[1], [2]]);
   });
 
-  it('should throw an error for negative delay', () => {
-    expect(() => {
-      class InvalidTestClass {
-        @Throttle(-100)
-        invalidMethod(): void {}
+  it('throttles each instance separately', (t) => {
+    useFakeClock(t);
+    const { Scroller, run } = createScroller(t);
+
+    new Scroller().scroll(1);
+    new Scroller().scroll(2);
+    assert.deepEqual(argumentsOf(run), [[1], [2]]);
+  });
+
+  it('keeps working after a delayed run throws', (t) => {
+    const advance = useFakeClock(t);
+    const run = t.mock.fn();
+    class Service {
+      @Throttle(200)
+      work(shouldFail: boolean) {
+        run();
+        if (shouldFail) throw new Error('failed');
       }
-    }).toThrow('Throttle: delay must be non-negative.');
+    }
+
+    const service = new Service();
+    service.work(false);
+    service.work(true);
+    assert.throws(() => advance(200), { message: 'failed' });
+
+    // Unlike a real timer, a mocked one stays queued after its callback throws.
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    advance(200);
+    service.work(false);
+    assert.equal(run.mock.callCount(), 3);
   });
 
-  // NOTE: With modern TS decorators, you cannot apply method decorators to fields.
-  // The compiler will balk first; at runtime, context.kind === "method" only for real methods.
-  // The older “non-method declarations” test is therefore no longer applicable and has been removed.
+  it('rejects an invalid window', () => {
+    assert.throws(() => Throttle(-1), RangeError);
+  });
 });
